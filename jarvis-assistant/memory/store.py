@@ -89,6 +89,71 @@ CREATE TABLE IF NOT EXISTS workflows (
     result_summary TEXT,
     created_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS provider_usage (
+    day TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    requests INTEGER NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, provider)
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    payload TEXT
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    payload TEXT,
+    state TEXT NOT NULL DEFAULT 'queued',
+    run_after REAL NOT NULL DEFAULT 0,
+    tries INTEGER NOT NULL DEFAULT 0,
+    result TEXT,
+    created_at TEXT,
+    updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS heartbeats (
+    worker TEXT PRIMARY KEY,
+    ts REAL NOT NULL,
+    state TEXT,
+    rss_mb REAL,
+    current_job INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS inbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    topic TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 1,
+    source TEXT,
+    created_at TEXT,
+    consumed INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS approvals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action TEXT NOT NULL,
+    payload TEXT,
+    state TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT,
+    decided_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS control (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
+    source,
+    title,
+    content
+);
 """
 
 
@@ -486,3 +551,192 @@ def last_workflow(repo_path: str | None = None) -> dict | None:
         else:
             row = conn.execute("SELECT * FROM workflows ORDER BY id DESC LIMIT 1").fetchone()
         return dict(row) if row else None
+
+
+def record_provider_use(provider: str, ok: bool = True) -> None:
+    init_db()
+    day = datetime.date.today().isoformat()
+    with _DB_LOCK:
+        conn = _connect()
+        conn.execute(
+            "INSERT INTO provider_usage (day, provider, requests, failures) VALUES (?, ?, 1, ?) "
+            "ON CONFLICT(day, provider) DO UPDATE SET requests = requests + 1, failures = failures + excluded.failures",
+            (day, provider, 0 if ok else 1),
+        )
+        conn.commit()
+
+
+def provider_requests_today(provider: str) -> int:
+    init_db()
+    day = datetime.date.today().isoformat()
+    row = _connect().execute("SELECT requests FROM provider_usage WHERE day = ? AND provider = ?", (day, provider)).fetchone()
+    return int(row[0]) if row else 0
+
+
+def log_event(kind: str, payload: dict | str | None = None) -> None:
+    init_db()
+    body = payload if isinstance(payload, str) or payload is None else json.dumps(payload)
+    with _DB_LOCK:
+        conn = _connect()
+        conn.execute("INSERT INTO events (ts, kind, payload) VALUES (?, ?, ?)", (_now(), kind, body))
+        conn.commit()
+
+
+def get_control(key: str, default: str = "") -> str:
+    init_db()
+    row = _connect().execute("SELECT value FROM control WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else default
+
+
+def set_control(key: str, value: str) -> None:
+    init_db()
+    with _DB_LOCK:
+        conn = _connect()
+        conn.execute("INSERT INTO control (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, str(value)))
+        conn.commit()
+
+
+def push_inbox(topic: str, summary: str, priority: int = 1, source: str = "") -> int:
+    init_db()
+    with _DB_LOCK:
+        conn = _connect()
+        cur = conn.execute(
+            "INSERT INTO inbox (topic, summary, priority, source, created_at) VALUES (?, ?, ?, ?, ?)",
+            (topic, summary[:600], int(priority), source, _now()),
+        )
+        conn.commit()
+        return cur.lastrowid
+
+
+def pop_inbox(min_priority: int = 1, limit: int = 3) -> list[dict]:
+    init_db()
+    with _DB_LOCK:
+        conn = _connect()
+        rows = conn.execute(
+            "SELECT id, topic, summary, priority, source, created_at FROM inbox WHERE consumed = 0 AND priority >= ? ORDER BY priority DESC, id ASC LIMIT ?",
+            (int(min_priority), int(limit)),
+        ).fetchall()
+        if rows:
+            conn.executemany("UPDATE inbox SET consumed = 1 WHERE id = ?", [(r["id"],) for r in rows])
+            conn.commit()
+        return [dict(r) for r in rows]
+
+
+def enqueue_job(kind: str, payload: dict | None = None, run_after: float = 0.0) -> int:
+    init_db()
+    with _DB_LOCK:
+        conn = _connect()
+        cur = conn.execute(
+            "INSERT INTO jobs (kind, payload, state, run_after, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?)",
+            (kind, json.dumps(payload or {}), float(run_after), _now(), _now()),
+        )
+        conn.commit()
+        return cur.lastrowid
+
+
+def claim_job(kinds: list[str] | None = None) -> dict | None:
+    init_db()
+    with _DB_LOCK:
+        conn = _connect()
+        params = [time.time()]
+        where = "state = 'queued' AND run_after <= ?"
+        if kinds:
+            where += " AND kind IN (" + ",".join("?" * len(kinds)) + ")"
+            params += list(kinds)
+        row = conn.execute(f"SELECT id FROM jobs WHERE {where} ORDER BY id ASC LIMIT 1", params).fetchone()
+        if not row:
+            return None
+        cur = conn.execute(
+            "UPDATE jobs SET state = 'running', tries = tries + 1, updated_at = ? WHERE id = ? AND state = 'queued'",
+            (_now(), row["id"]),
+        )
+        conn.commit()
+        if cur.rowcount != 1:
+            return None
+        job = dict(conn.execute("SELECT * FROM jobs WHERE id = ?", (row["id"],)).fetchone())
+    job["payload"] = json.loads(job.get("payload") or "{}")
+    return job
+
+
+def finish_job(job_id: int, state: str, result: str = "") -> None:
+    init_db()
+    with _DB_LOCK:
+        conn = _connect()
+        conn.execute("UPDATE jobs SET state = ?, result = ?, updated_at = ? WHERE id = ?", (state, result[:2000], _now(), job_id))
+        conn.commit()
+
+
+def requeue_job(job_id: int, delay_sec: float) -> None:
+    init_db()
+    with _DB_LOCK:
+        conn = _connect()
+        conn.execute("UPDATE jobs SET state = 'queued', run_after = ?, updated_at = ? WHERE id = ?", (time.time() + delay_sec, _now(), job_id))
+        conn.commit()
+
+
+def beat(worker: str, state: str, rss_mb: float = 0.0, current_job: int | None = None) -> None:
+    init_db()
+    with _DB_LOCK:
+        conn = _connect()
+        conn.execute(
+            "INSERT INTO heartbeats (worker, ts, state, rss_mb, current_job) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(worker) DO UPDATE SET ts = excluded.ts, state = excluded.state, rss_mb = excluded.rss_mb, current_job = excluded.current_job",
+            (worker, time.time(), state, rss_mb, current_job),
+        )
+        conn.commit()
+
+
+def last_beat(worker: str) -> dict | None:
+    init_db()
+    row = _connect().execute("SELECT * FROM heartbeats WHERE worker = ?", (worker,)).fetchone()
+    return dict(row) if row else None
+
+
+def create_approval(action: str, payload: dict) -> int:
+    init_db()
+    with _DB_LOCK:
+        conn = _connect()
+        cur = conn.execute("INSERT INTO approvals (action, payload, created_at) VALUES (?, ?, ?)", (action, json.dumps(payload), _now()))
+        conn.commit()
+        return cur.lastrowid
+
+
+def latest_pending_approval(action: str, max_age_sec: float = 3600.0) -> dict | None:
+    init_db()
+    row = _connect().execute(
+        "SELECT * FROM approvals WHERE action = ? AND state = 'pending' ORDER BY id DESC LIMIT 1", (action,)
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        age = (datetime.datetime.now() - datetime.datetime.fromisoformat(row["created_at"])).total_seconds()
+    except (TypeError, ValueError):
+        age = 0.0
+    if age > max_age_sec:
+        return None
+    out = dict(row)
+    out["payload"] = json.loads(out.get("payload") or "{}")
+    return out
+
+
+def decide_approval(approval_id: int, state: str) -> None:
+    init_db()
+    with _DB_LOCK:
+        conn = _connect()
+        conn.execute("UPDATE approvals SET state = ?, decided_at = ? WHERE id = ?", (state, _now(), approval_id))
+        conn.commit()
+
+
+def reset_running_jobs() -> int:
+    init_db()
+    with _DB_LOCK:
+        conn = _connect()
+        cur = conn.execute("UPDATE jobs SET state = 'queued', updated_at = ? WHERE state = 'running'", (_now(),))
+        conn.commit()
+        return cur.rowcount
+
+
+def has_job(kind: str, states: tuple = ("queued", "running")) -> bool:
+    init_db()
+    q = "SELECT 1 FROM jobs WHERE kind = ? AND state IN (" + ",".join("?" * len(states)) + ") LIMIT 1"
+    return _connect().execute(q, (kind, *states)).fetchone() is not None

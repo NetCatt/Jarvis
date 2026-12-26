@@ -1,0 +1,22 @@
+[
+  {"id": "r1", "q": "If I leave at 2:40 and the drive takes 95 minutes, when do I arrive? One sentence.", "points": ["4:15|four fifteen"]},
+  {"id": "r2", "q": "I have 3 boxes with 12 lamps each and 7 break. How many work? Just the number and a short reason.", "points": ["29"]},
+  {"id": "r3", "q": "Should I buy a cheaper laptop now or wait two months for a sale? Give me a quick recommendation with one reason.", "points": ["wait|depends|now", "sale|price|need"]},
+  {"id": "r4", "q": "Explain in two sentences why sleep helps learning.", "points": ["memory|consolidat", "brain|sleep"]},
+  {"id": "r5", "q": "Is 1001 a prime number? Answer and say why briefly.", "points": ["no|not prime", "7|11|13"]},
+  {"id": "r6", "q": "What's a good way to stop procrastinating on a big project? Two short tips.", "points": ["small|break|chunk", "start|timer|minutes"]},
+  {"id": "r7", "q": "A shirt costs 40 dollars after a 20 percent discount. What was the original price?", "points": ["50"]},
+  {"id": "r8", "q": "Give me one reason dark mode might be easier on the eyes at night and one reason it might not.", "points": ["light|glare|bright", "contrast|read|astigmat"]},
+  {"id": "r9", "q": "Which is heavier, a kilogram of feathers or a kilogram of steel?", "points": ["same|equal|neither"]},
+  {"id": "r10", "q": "Plan my evening: gym, dinner, and two hours of coding, finishing by 11 pm. Short plan.", "points": ["gym", "dinner", "cod"]},
+  {"id": "cv1", "q": "My YOLO model scores high on training data but low on validation. What is happening and two fixes?", "points": ["overfit", "augment|more data|regulari|dropout|early stop"]},
+  {"id": "cv2", "q": "What is the difference between mAP50 and mAP50-95? Two sentences.", "points": ["iou|overlap", "0.5|50"]},
+  {"id": "cv3", "q": "How would I make an object detector run faster on a laptop CPU? Three short ideas.", "points": ["onnx|openvino|quantiz|int8", "smaller|nano|tiny|resolution|input size"]},
+  {"id": "cv4", "q": "When should I use instance segmentation instead of bounding boxes?", "points": ["mask|pixel|shape|outline|overlap"]},
+  {"id": "cv5", "q": "Name a good tracker to pair with a detector for counting people in video, and why.", "points": ["bytetrack|deepsort|sort|botsort|ocsort", "id|identit|associat"]},
+  {"id": "code1", "q": "For an online store with payments, what tech stack would you pick? Short answer with reasons.", "points": ["next|react|django|rails|laravel", "stripe|payment", "postgres|database|sql"]},
+  {"id": "code2", "q": "What's the safest way to store user passwords in a web app?", "points": ["hash", "bcrypt|argon|scrypt|salt"]},
+  {"id": "code3", "q": "My API endpoint is slow because it queries the database in a loop. What's the fix?", "points": ["n+1|batch|join|single query|prefetch|eager"]},
+  {"id": "code4", "q": "Explain what a race condition is in one or two sentences with an example.", "points": ["same time|concurren|simultaneous|threads", "shared|counter|balance|data"]},
+  {"id": "code5", "q": "How should I split a big feature into pull requests? Two short tips.", "points": ["small|independ|incremental", "review|test|flag"]}
+]

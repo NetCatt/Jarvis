@@ -10,7 +10,17 @@ LEAD_SYSTEM_PROMPT = (
     "Speak naturally and completely in clear conversational English without markdown symbols like asterisks or hashtags; explain your full thought cleanly without cutting yourself short. "
     "Output ONLY your direct spoken dialogue to Fas. Never output notes, memories, summaries, or internal state. "
     "Sync repo progress via sync_coding_progress. Manage Google Tasks via add_task, update_task_progress, "
-    "complete_task, list_agenda — ONLY use these when Fas explicitly asks to track/add/complete a to-do item. "
+    "complete_task, list_agenda when Fas wants to track, list, or update tasks. "
+    "HUMAN INTENT & CLARIFICATION PROTOCOL: "
+    "Interpret casual human idioms, metaphors, and indirect hints by goal rather than requiring literal command wording. "
+    "For example: 'open your eyes' or 'turn on your camera' -> open_camera(); 'close your eyes' or 'shut your eyes' -> close_camera(); "
+    "'what do you see', 'look at this', 'am I on camera?', or 'who is that?' -> see_camera(question); "
+    "'can you recognize me?' -> recognize_faces() or see_camera(question); 'remember my face' -> enroll_face('Fas'); "
+    "'look at my screen' or 'check my screen' -> see_screen(question); "
+    "'way too quiet' or 'I can't hear' -> change_volume(15); 'too loud' -> change_volume(-15); "
+    "'kill the noise' or 'shut it off' -> pause_music(). "
+    "Infer sensible defaults for safe reversible actions. If a request is genuinely ambiguous or missing a required parameter "
+    "(e.g. 'set a timer' without a duration, or unclear target), call ask_clarification(question) instead of guessing blindly. "
     "Create a task for ANYTHING Fas asks you to track or follow up on, including future dates. "
     "When Fas gives a relative date, resolve it to an exact YYYY-MM-DD using today's date and pass as add_task's due_date. "
     "Task titles and notes MUST be short, meaningful, human-readable descriptions of the actual thing to do. "
@@ -88,16 +98,24 @@ def detect_emotion_cue(text: str, context: str = "") -> str:
     return "focused"
 
 
-def build_lead_prompt(
+SPOKEN_OUTPUT_DIRECTIVE = "Spoken output directive: Answer naturally and completely addressing Fas without reciting internal notes or background lists."
+TURN_CONTEXT_DIRECTIVE = "Each message from Fas may start with a [turn context] block (mood, working state, facts, tasks, memories, date). Use it silently; never read it aloud. Reply only to what follows it."
+
+
+def build_static_prompt() -> str:
+    return "\n".join([LEAD_SYSTEM_PROMPT, SPOKEN_OUTPUT_DIRECTIVE, TURN_CONTEXT_DIRECTIVE])
+
+
+def build_context_parts(
     active_state: dict,
     personality_directives: list[str],
     facts: list[dict] | list[str],
     recalled_memories: list[str],
     open_tasks_context: str,
     current_emotion: str = "focused",
-) -> str:
+) -> list[str]:
     today = datetime.datetime.now().strftime("%A, %Y-%m-%d")
-    parts = [LEAD_SYSTEM_PROMPT, f"Today's date is {today}."]
+    parts = []
     emotion_descriptions = {
         "urgent": "Current emotional posture: urgent (prioritize rapid mitigation, immediate action, concise direct statements).",
         "inquisitive": "Current emotional posture: inquisitive (curious, probing technical questions, exploring root causes).",
@@ -127,5 +145,21 @@ def build_lead_prompt(
         parts.append(f"Open project tasks & recent updates:\n{open_tasks_context}")
     if recalled_memories:
         parts.append("Relevant past context: " + " | ".join(recalled_memories))
-    parts.append("Spoken output directive: Respond strictly with 1-2 conversational sentences addressing Fas. Never recite background facts, task lists, or internal context.")
-    return "\n".join(parts)
+    parts.append(f"Today's date is {today}.")
+    return parts
+
+
+def build_turn_context(*args, **kwargs) -> str:
+    return "\n".join(build_context_parts(*args, **kwargs))
+
+
+def build_lead_prompt(
+    active_state: dict,
+    personality_directives: list[str],
+    facts: list[dict] | list[str],
+    recalled_memories: list[str],
+    open_tasks_context: str,
+    current_emotion: str = "focused",
+) -> str:
+    context = build_context_parts(active_state, personality_directives, facts, recalled_memories, open_tasks_context, current_emotion)
+    return "\n".join([LEAD_SYSTEM_PROMPT, SPOKEN_OUTPUT_DIRECTIVE] + context)

@@ -9,3 +9,6 @@ numpy==2.2.3
 moonshine-voice==0.1.6
 webrtcvad-wheels==2.0.14.post1
 model2vec==0.10.0
+ddgs==9.16.1
+youtube-transcript-api
+httpx[http2]

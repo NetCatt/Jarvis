@@ -1,0 +1,13 @@
+https://docs.ultralytics.com/modes/train/
+https://docs.ultralytics.com/modes/export/
+https://docs.ultralytics.com/modes/track/
+https://docs.ultralytics.com/guides/yolo-performance-metrics/
+https://docs.ultralytics.com/guides/model-deployment-options/
+https://docs.ultralytics.com/guides/data-collection-and-annotation/
+https://docs.opencv.org/4.x/d6/d00/tutorial_py_root.html
+https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html
+https://docs.openvino.ai/2025/openvino-workflow/model-optimization.html
+https://nextjs.org/docs/app/getting-started
+https://docs.stripe.com/payments/checkout
+https://docs.stripe.com/webhooks
+https://owasp.org/www-project-top-ten/

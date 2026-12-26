@@ -217,10 +217,10 @@ def get_open_tasks_raw(list_name: str = "") -> list[dict]:
         _, lid = get_service_and_list_id(target)
         if not lid:
             return [t for t in _read_local_tasks(target) if t.get("status") != "completed"]
-        data = _tasks_rest("GET", f"lists/{lid}/tasks?showCompleted=false&maxResults=50")
+        data = _tasks_rest("GET", f"lists/{lid}/tasks?showCompleted=false&maxResults=100")
         items = data.get("items", [])
         return [
-            {"id": str(t.get("id") or ""), "title": str(t.get("title") or "").strip(), "notes": str(t.get("notes") or "").strip(), "due": str(t.get("due") or "")[:10]}
+            {"id": str(t.get("id") or ""), "title": str(t.get("title") or "").strip(), "notes": str(t.get("notes") or "").strip(), "due": str(t.get("due") or "")[:10], "parent": str(t.get("parent") or "")}
             for t in items if str(t.get("title") or "").strip()
         ]
     except Exception:
@@ -309,30 +309,53 @@ def list_agenda(when: str = "all", list_name: str = "") -> str:
     return summary
 
 
-def add_task(title: str, notes: str = "", due_date: str = "", list_name: str = "") -> str:
+def _add_local_task(target: str, title: str, notes: str, due_date: str, parent: str) -> str:
+    tasks = _read_local_tasks(target)
+    tid = f"task_{len(tasks)+1}"
+    tasks.append({"id": tid, "title": title, "notes": notes, "status": "needsAction", "due": due_date, "parent": parent})
+    _write_local_tasks(target, tasks)
+    return tid
+
+
+def add_task(title: str, notes: str = "", due_date: str = "", list_name: str = "", parent: str = "") -> str:
+    """Add a task; with `parent`, it becomes a subtask of that task (Google Tasks nests it under the parent)."""
     title, notes, due_date = title.strip(), notes.strip(), due_date.strip()
     target = list_name or _default_list_name()
     label = f"'{target}'" if list_name else "Daily Agenda"
+    suffix = f" for {due_date}" if due_date else ""
     if not _has_oauth():
-        tasks = _read_local_tasks(target)
-        tasks.append({"id": f"task_{len(tasks)+1}", "title": title, "notes": notes, "status": "needsAction", "due": due_date})
-        _write_local_tasks(target, tasks)
-        suffix = f" for {due_date}" if due_date else ""
+        _add_local_task(target, title, notes, due_date, parent)
         return f"Added '{title}'{suffix} to {label} (Local)."
     try:
         _, lid = get_service_and_list_id(target)
         body = {"title": title, "notes": notes}
         if due_date:
             body["due"] = f"{due_date}T00:00:00.000Z"
-        _tasks_rest("POST", f"lists/{lid}/tasks", body)
-        suffix = f" for {due_date}" if due_date else ""
+        query = f"?parent={urllib.parse.quote(parent)}" if parent else ""
+        _tasks_rest("POST", f"lists/{lid}/tasks{query}", body)
         return f"Added '{title}'{suffix} to {label}."
     except Exception:
-        tasks = _read_local_tasks(target)
-        tasks.append({"id": f"task_{len(tasks)+1}", "title": title, "notes": notes, "status": "needsAction", "due": due_date})
-        _write_local_tasks(target, tasks)
-        suffix = f" for {due_date}" if due_date else ""
+        _add_local_task(target, title, notes, due_date, parent)
         return f"Added '{title}'{suffix} to {label} (Local)."
+
+
+def ensure_project_task(list_name: str, project: str) -> str:
+    """Id of the open top-level task named `project` in `list_name`, created if missing. Project updates nest under it."""
+    title = project.strip()
+    existing = next(
+        (t for t in get_open_tasks_raw(list_name) if not t.get("parent") and t.get("title", "").strip().lower() == title.lower()),
+        None,
+    )
+    if existing:
+        return existing["id"]
+    if not _has_oauth():
+        return _add_local_task(list_name, title, "Project section: updates from coding agents are listed under this task.", "", "")
+    try:
+        _, lid = get_service_and_list_id(list_name)
+        created = _tasks_rest("POST", f"lists/{lid}/tasks", {"title": title, "notes": "Project section: updates from coding agents are listed under this task."})
+        return str(created.get("id") or "")
+    except Exception:
+        return _add_local_task(list_name, title, "Project section: updates from coding agents are listed under this task.", "", "")
 
 
 def _match(query: str, tasks: list[dict]) -> tuple[float, dict | None]:

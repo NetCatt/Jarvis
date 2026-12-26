@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 from dotenv import load_dotenv
 
-from lead.prompts import build_lead_prompt, detect_emotion_cue
+from lead.prompts import build_lead_prompt, build_static_prompt, build_turn_context, detect_emotion_cue
 from memory.embeddings import embed
 from memory.retrieval import recall
 from memory.store import (
@@ -34,7 +34,19 @@ load_dotenv()
 _CLIENT = None
 DEFAULT_SESSION = "default"
 _LAST_DECAY_DATE = None
-_CHAINABLE_TOOLS = {"dispatch_coding_agent", "list_agenda", "list_task_lists", "sync_coding_progress", "os_context", "run_terminal"}
+_CHAINABLE_TOOLS = {
+    "dispatch_coding_agent", "list_agenda", "list_task_lists", "sync_coding_progress",
+    "os_context", "run_terminal", "see_camera", "see_screen", "recognize_faces",
+    "web_search", "read_url", "github_search", "arxiv_search", "youtube_transcript",
+    "knowledge_search", "recommend", "my_taste", "youtube_interests",
+}
+
+
+def _invoke_tool_safely(fn, call_args: dict) -> tuple[bool, str]:
+    try:
+        return True, str(fn(**call_args))
+    except Exception as exc:
+        return False, f"Tool execution error: {exc}"
 
 
 def _get_client():
@@ -62,7 +74,7 @@ def _build_tool_declarations(tool_functions: list) -> list[dict]:
         "list_task_lists": "List all task lists.",
         "write_agent_plan": "Write implementation plan for agent steps.",
         "dispatch_coding_agent": "Dispatch an external coding agent to implement code.",
-        "open_app": "Launch a desktop application.",
+        "open_app": "Launch a desktop app or OS URI (e.g. vscode, spotify, windows camera, settings, calc).",
         "open_folder": "Open a folder or directory in Windows Explorer (e.g. models, downloads, desktop, code, or path).",
         "search_files": "Search for files by name or keyword across workspace or directories.",
         "open_browser": "Open a URL in the browser.",
@@ -70,13 +82,13 @@ def _build_tool_declarations(tool_functions: list) -> list[dict]:
         "play_music": "Play song verbatim (keep words like 'Again' in track titles, e.g. 'Goodbye To A Lover Again').",
         "play_youtube": "Play track/video on YouTube verbatim (keep words like 'Again' in title).",
         "play_spotify": "Play track verbatim on Spotify (keep words like 'Again' in title).",
-        "pause_music": "Pause, resume, or toggle music or media playback.",
+        "pause_music": "Pause, resume, mute media, or stop music playback when asked directly or figuratively.",
         "next_track": "Skip to the next music or media track.",
         "prev_track": "Skip to the previous music or media track.",
         "run_terminal": "Execute Windows PowerShell terminal command with safety bounds.",
         "get_volume": "Get current master audio volume percentage.",
         "set_volume": "Set master audio volume level percentage (0 to 100).",
-        "change_volume": "Adjust system audio volume by delta (e.g. +10 or -10 percent).",
+        "change_volume": "Adjust system volume by delta (+15 louder / -15 quieter, e.g. 'too quiet', 'too loud').",
         "os_input": "Send hardware media keys, window hotkeys, or type unicode text into the active window.",
         "os_launch": "Launch application, URI protocol, or system target.",
         "web_dispatch": "Dispatch search query or URL to browser across search engines.",
@@ -85,6 +97,26 @@ def _build_tool_declarations(tool_functions: list) -> list[dict]:
         "list_timers": "List currently running countdown timers and remaining seconds.",
         "cancel_timer": "Cancel an active timer by label or cancel all timers.",
         "quick_answer": "Get an immediate spoken answer for math calculations, current time/date, live weather, or factual web lookups.",
+        "open_camera": "Turn on Mike's live webcam feed ('open your eyes', 'turn on camera').",
+        "close_camera": "Turn off Mike's live webcam feed and preview window ('close your eyes', 'turn off camera').",
+        "see_camera": "Look through Mike's live webcam feed right now to describe or inspect what is visible.",
+        "see_screen": "Look at Fas's active computer screen to describe content or help with errors.",
+        "enroll_face": "Remember a person's face from the live camera under a name (e.g. 'Fas').",
+        "recognize_faces": "Check who is currently in front of the live camera.",
+        "ask_clarification": "Ask Fas one brief clarifying question when a command is ambiguous or missing details.",
+        "set_autonomy_mode": "Switch Mike's autonomous loop ('active', 'pause', 'status').",
+        "web_search": "Search the web and read results back to answer questions about current or factual things.",
+        "read_url": "Read the text of a web page by URL so you can answer from it.",
+        "github_search": "Search GitHub repositories (kind='repos') or code (kind='code') for a topic.",
+        "arxiv_search": "Search arXiv research papers on a topic, newest relevant first.",
+        "youtube_transcript": "Get the transcript of a YouTube video or Short by link to summarize it.",
+        "knowledge_search": "Look up Fas's stored CV and web-dev docs (Ultralytics, OpenCV, ONNX, OpenVINO, Next.js, Stripe, his repos).",
+        "refresh_knowledge": "Re-download and re-index the knowledge pack docs in the background.",
+        "recommend": "Recommend things (fashion, furniture, lamps, web design, anything) matched to Fas's Pinterest taste.",
+        "my_taste": "Describe Fas's taste profile learned from his Pinterest boards.",
+        "youtube_interests": "Describe what Fas watches on YouTube (interests, creators, when he watches) from his imported history.",
+        "pinterest_refresh": "Re-read Fas's Pinterest boards in the background to update his taste profile.",
+        "plan_and_dispatch": "Plan a software build (web app, store, CV system): research, write a spec into the repo, read Fas a summary and wait for his 'go' before Claude Code builds it.",
     }
     for fn in tool_functions:
         sig = inspect.signature(fn)
@@ -213,13 +245,11 @@ def _groq_converse_loop(system_prompt: str, history: list, user_text: str, max_s
             except Exception:
                 call_args = {}
             fn = TOOL_MAP.get(call_name)
+            ok_call = True
             if fn:
-                try:
-                    result = str(fn(**call_args))
-                except Exception as exc:
-                    result = f"Tool execution error: {exc}"
+                ok_call, result = _invoke_tool_safely(fn, call_args)
             else:
-                result = f"Unknown tool: {call_name}"
+                ok_call, result = False, f"Unknown tool: {call_name}"
             last_reply = result
             steps_taken += 1
             if call_name in _CHAINABLE_TOOLS:
@@ -233,6 +263,48 @@ def _groq_converse_loop(system_prompt: str, history: list, user_text: str, max_s
             return _sanitize_spoken_reply(raw_content), steps_taken, chained
         return last_reply, steps_taken, chained
     return last_reply, steps_taken, chained
+
+
+_TASK_WORDS = (
+    "task", "todo", "to do", "agenda", "project", "deadline", "today", "tomorrow", "plan", "working on",
+    "progress", "blocker", "ship", "deploy", "repo", "build", "sprint", "schedule", "remind",
+)
+_TASKS_CACHE = {"ts": 0.0, "text": ""}
+
+
+def _tasks_context_cached() -> str:
+    now = time.time()
+    if now - _TASKS_CACHE["ts"] > float(os.getenv("TASKS_CONTEXT_TTL_SEC", "300")):
+        try:
+            _TASKS_CACHE["text"] = get_open_tasks_context() or ""
+        except Exception:
+            _TASKS_CACHE["text"] = ""
+        _TASKS_CACHE["ts"] = now
+    return _TASKS_CACHE["text"]
+
+
+def _build_turn_context(session_id: str, user_text: str) -> str:
+    low = (user_text or "").lower()
+    state = get_active_state(session_id)
+    directives = get_active_personality_directives()[:3]
+    facts = top_facts("Fas", limit=int(os.getenv("TURN_FACTS", "4")))
+    snippets = recall(user_text, session_id=session_id, k=int(os.getenv("TURN_RECALL_K", "2")), max_chars=int(os.getenv("TURN_RECALL_CHARS", "320")))
+    tasks_context = _tasks_context_cached()[: int(os.getenv("TURN_TASKS_CHARS", "500"))] if any(w in low for w in _TASK_WORDS) else ""
+    emotion = detect_emotion_cue(user_text, " ".join(snippets))
+    context = build_turn_context(state, directives, facts, snippets, tasks_context, current_emotion=emotion)
+    try:
+        from tools.pinterest import taste_summary, wants_taste
+        if wants_taste(user_text):
+            taste = taste_summary()
+            if taste:
+                context += f"\nFas's taste (from his Pinterest): {taste}"
+    except Exception:
+        pass
+    return context
+
+
+def _with_context(context: str, user_text: str) -> str:
+    return f"[turn context]\n{context}\n[/turn context]\n{user_text}" if context else user_text
 
 
 def _build_system_prompt(session_id: str, user_text: str) -> str:
@@ -388,7 +460,8 @@ def _is_system_intent(text: str) -> bool:
         "pause", "resume", "stop music", "next track", "prev track", "skip track", "skip song",
         "terminal", "powershell", "run command", "command", "process", "disk space", "kill",
         "open vscode", "open terminal", "open chrome",
-        "close tab", "close window", "active window", "clipboard", "system stats", "keys", "hotkey"
+        "close tab", "close window", "active window", "clipboard", "system stats", "keys", "hotkey",
+        "eye", "eyes", "camera", "webcam", "screen", "look at", "timer", "weather", "quiet", "loud", "shut"
     )
     return any(k in low for k in system_keywords)
 
@@ -465,7 +538,7 @@ def converse(session_id: str, user_text: str) -> str:
     mode = os.getenv("ROUTING_MODE", os.getenv("LOCAL_BRAIN_FIRST", "groq_hybrid")).lower()
     if mode in ("groq", "groq_hybrid", "hybrid", "auto") and os.getenv("GROQ_API_KEY", "").strip() and (_call_gemini_rest == _ORIG_CALL_GEMINI_REST or _call_groq_chat != _ORIG_CALL_GROQ_CHAT):
         groq_reply, groq_steps, groq_chained = _groq_converse_loop(
-            system_prompt, history, user_text, int(os.getenv("MAX_AGENTIC_STEPS", "3"))
+            system_prompt, history, user_text, int(os.getenv("MAX_AGENTIC_STEPS", "4"))
         )
         if groq_reply:
             if groq_steps >= 1 and not groq_chained:
@@ -501,7 +574,7 @@ def converse(session_id: str, user_text: str) -> str:
     reply = "Command processing failed."
     steps_taken = 0
     chained = False
-    max_steps = int(os.getenv("MAX_AGENTIC_STEPS", "3"))
+    max_steps = int(os.getenv("MAX_AGENTIC_STEPS", "4"))
 
     for _ in range(max_steps):
         resp_dict = None
@@ -544,13 +617,11 @@ def converse(session_id: str, user_text: str) -> str:
             call_name = fc.get("name")
             call_args = fc.get("args") or {}
             fn = TOOL_MAP.get(call_name)
+            ok_call = True
             if fn:
-                try:
-                    result = str(fn(**call_args))
-                except Exception as exc:
-                    result = f"Tool execution error: {exc}"
+                ok_call, result = _invoke_tool_safely(fn, call_args)
             else:
-                result = f"Unknown tool: {call_name}"
+                ok_call, result = False, f"Unknown tool: {call_name}"
             reply = result
             steps_taken += 1
             if call_name in _CHAINABLE_TOOLS:
@@ -575,6 +646,387 @@ def converse(session_id: str, user_text: str) -> str:
         threading.Thread(target=_extract_state_update, args=(session_id, user_text, reply), daemon=True).start()
     _maybe_run_memory_upkeep(session_id)
     return reply
+
+
+_DEEP_CUES = (
+    "think hard", "think really hard", "really think", "deep dive", "research", "dig into",
+    "go deep", "think it through", "think this through", "analyze this properly",
+)
+_DEFAULT_LOCAL_TOOLS = (
+    "play_music,open_app,add_task,list_agenda,set_timer,os_context,run_terminal,see_screen,see_camera,"
+    "dispatch_coding_agent,plan_and_dispatch,web_search,read_url,knowledge_search,recommend"
+)
+_COOLDOWN = {}
+_LOCAL_TOOLS_CACHE = {}
+_UNTRUSTED_TOOLS = {"web_search", "read_url", "github_search", "arxiv_search", "youtube_transcript", "knowledge_search", "recommend"}
+_ALWAYS_CONFIRM = {"dispatch_coding_agent"}
+_SIDE_EFFECT_TOOLS = {"run_terminal", "os_input", "os_launch", "open_app", "dispatch_coding_agent", "plan_and_dispatch", "add_task", "complete_task", "create_task_list", "update_task_progress"}
+
+
+def _wants_deep(user_text: str, typed: bool = False) -> bool:
+    low = (user_text or "").lower()
+    if any(c in low for c in _DEEP_CUES):
+        return True
+    return typed and len(low.split()) > 25
+
+
+def _local_core_tools() -> list[dict]:
+    spec = os.getenv("LOCAL_CORE_TOOLS", _DEFAULT_LOCAL_TOOLS)
+    if spec not in _LOCAL_TOOLS_CACHE:
+        names = [n.strip() for n in spec.split(",") if n.strip()]
+        _LOCAL_TOOLS_CACHE[spec] = _build_openai_tools([TOOL_MAP[n] for n in names if n in TOOL_MAP])
+    return _LOCAL_TOOLS_CACHE[spec]
+
+
+def _local_target(deep: bool) -> dict | None:
+    if os.getenv("LOCAL_BRAIN_ENABLED", "1") != "1":
+        return None
+    try:
+        from local_brain import get_server_port, is_server_running, start_local_server
+        if not is_server_running() and not start_local_server():
+            return None
+    except Exception:
+        return None
+    budget = int(os.getenv("LOCAL_THINK_BUDGET_DEEP", "600") if deep else os.getenv("LOCAL_THINK_BUDGET", "0"))
+    return {
+        "name": "local",
+        "url": f"http://127.0.0.1:{get_server_port()}/v1/chat/completions",
+        "headers": {},
+        "model": os.getenv("LOCAL_BRAIN_MODEL_NAME", "local"),
+        "read_timeout": float(os.getenv("LOCAL_FIRST_CHUNK_SEC", "20")),
+        "extra": {"temperature": 0.3, "cache_prompt": True, "thinking_budget_tokens": budget},
+        "tools": "core",
+        "max_tokens": int(os.getenv("LOCAL_STREAM_MAX_TOKENS", "900")) + budget,
+    }
+
+
+def _usable_key(name: str) -> str:
+    val = os.getenv(name, "").strip()
+    return "" if not val or val.lower().startswith("your_") else val
+
+
+def _cloud_targets() -> list[dict]:
+    out = []
+    chunk = float(os.getenv("CLOUD_CHUNK_TIMEOUT_SEC", "8"))
+    groq_key = _usable_key("GROQ_API_KEY")
+    if groq_key:
+        models = [
+            os.getenv("GROQ_BRAIN_MODEL", "qwen/qwen3.8-27b"),
+            os.getenv("GROQ_BRAIN_MODEL_2", "openai/gpt-oss-120b"),
+            os.getenv("GROQ_BRAIN_FALLBACK", "openai/gpt-oss-20b"),
+        ]
+        effort = os.getenv("GROQ_REASONING_EFFORT", "high").strip().lower()
+        for m in dict.fromkeys(x for x in models if x):
+            extra = {"temperature": 0.25}
+            if effort and ("qwen3" in m or "gpt-oss" in m):
+                extra["reasoning_effort"] = effort
+            out.append({
+                "name": f"groq:{m}", "url": "https://api.groq.com/openai/v1/chat/completions",
+                "headers": {"Authorization": f"Bearer {groq_key}"}, "model": m,
+                "read_timeout": chunk, "extra": extra, "tools": "subset", "max_tokens": 1024,
+            })
+    gemini_key = _usable_key("GEMINI_API_KEY")
+    if gemini_key:
+        out.append({
+            "name": "gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "headers": {"Authorization": f"Bearer {gemini_key}"},
+            "model": os.getenv("GEMINI_STREAM_MODEL", os.getenv("GEMINI_MODEL", "gemini-flash-lite-latest")),
+            "read_timeout": chunk, "extra": {"temperature": 0.3}, "tools": "subset", "max_tokens": 1024,
+        })
+    router_key = _usable_key("OPENROUTER_API_KEY")
+    if router_key:
+        out.append({
+            "name": "openrouter", "url": "https://openrouter.ai/api/v1/chat/completions",
+            "headers": {"Authorization": f"Bearer {router_key}"},
+            "model": os.getenv("OPENROUTER_MODEL", "openrouter/free"),
+            "read_timeout": chunk, "extra": {"temperature": 0.3}, "tools": "subset", "max_tokens": 1024,
+        })
+    return out
+
+
+def _daily_cap(name: str) -> int:
+    if name.startswith("groq:"):
+        return int(os.getenv("GROQ_DAILY_CAP", "95"))
+    if name == "gemini":
+        return int(os.getenv("GEMINI_DAILY_CAP", "200"))
+    if name == "openrouter":
+        return int(os.getenv("OPENROUTER_DAILY_CAP", "45"))
+    return 10 ** 9
+
+
+def _under_cap(name: str) -> bool:
+    try:
+        from memory.store import provider_requests_today
+        return provider_requests_today(name) < _daily_cap(name)
+    except Exception:
+        return True
+
+
+def _note_use(name: str, ok: bool) -> None:
+    if name == "local":
+        return
+    try:
+        from memory.store import record_provider_use
+        record_provider_use(name, ok)
+    except Exception:
+        pass
+
+
+def _stream_targets(deep: bool) -> list[dict]:
+    now = time.time()
+    local = _local_target(deep)
+    clouds = [t for t in _cloud_targets() if _COOLDOWN.get(t["name"], 0) <= now and _under_cap(t["name"])]
+    order = clouds + [local] if deep else [local] + clouds
+    return [t for t in order if t]
+
+
+def _clean_sentence(sentence: str) -> str:
+    raw = (sentence or "").strip()
+    if not raw:
+        return ""
+    cleaned = _sanitize_spoken_reply(raw)
+    if cleaned == "Done." and "done" not in raw.lower():
+        return ""
+    return cleaned
+
+
+def _agent_stream(target: dict, system_prompt: str, history: list, user_text: str, max_steps: int, route_text: str = None, on_event=None):
+    emit = on_event or (lambda kind, data: None)
+    if target["name"] == "local":
+        history = history[-int(os.getenv("LOCAL_HISTORY_TURNS", "2")):] if history else []
+    from streaming import SentenceSplitter, StreamCut, chat_stream
+    msgs = [{"role": "system", "content": system_prompt}]
+    for h in history:
+        msgs.append({"role": ("user" if h["role"] == "user" else "assistant"), "content": h["text"]})
+    msgs.append({"role": "user", "content": user_text})
+    if target["tools"] == "core":
+        tools = _local_core_tools()
+    elif target["tools"] == "none":
+        tools = []
+    else:
+        from router import safe_select_tools
+        tools = safe_select_tools(route_text or user_text, _build_openai_tools(TOOL_FUNCTIONS), k=int(os.getenv("CLOUD_TOOL_COUNT", "8")), always=("web_search", "read_url"))
+    from tools.safety_gate import evaluate_tool_safety, request_confirmation
+    deadline = float(os.getenv("LOCAL_ANSWER_DEADLINE_SEC", "25"))
+    results = []
+    tainted = False
+    for _ in range(max_steps):
+        payload = {"model": target["model"], "messages": msgs, "max_tokens": target["max_tokens"], **target["extra"]}
+        if tools:
+            payload["tools"] = tools
+        splitter = SentenceSplitter()
+        calls = None
+        started = time.time()
+        text_seen = False
+        _note_use(target["name"], True)
+        for kind, val in chat_stream(target["url"], payload, target["headers"], target["read_timeout"]):
+            if kind == "text":
+                text_seen = True
+                for s in splitter.feed(val):
+                    s = _clean_sentence(s)
+                    if s:
+                        yield s
+            elif kind == "reasoning":
+                emit("thinking", val)
+                if target["name"] == "local" and not text_seen and time.time() - started > deadline:
+                    raise StreamCut("local brain too slow")
+            elif kind == "tool_calls":
+                calls = val
+        for s in splitter.flush():
+            s = _clean_sentence(s)
+            if s:
+                yield s
+        if not calls:
+            return
+        results = []
+        chain = False
+        for i, c in enumerate(calls):
+            try:
+                args = json.loads(c.get("arguments") or "{}")
+            except ValueError:
+                args = {}
+            args = args if isinstance(args, dict) else {}
+            name = c.get("name", "")
+            fn = TOOL_MAP.get(name)
+            status, safety_msg = evaluate_tool_safety(name, args)
+            if status == "CONFIRM":
+                yield safety_msg
+                return
+            if status == "BLOCKED":
+                yield f"I can't do that, Fas. {safety_msg}"
+                return
+            if name in _ALWAYS_CONFIRM:
+                yield request_confirmation(name, args, f"Want me to send that to Claude Code: {str(args.get('task', ''))[:120]}?")
+                return
+            if tainted and name in _SIDE_EFFECT_TOOLS:
+                yield request_confirmation(name, args, f"That came from something I read online, so I'll check first: want me to run {name.replace('_', ' ')}?")
+                return
+            emit("tool", {"name": name, "args": args})
+            if fn:
+                _, res = _invoke_tool_safely(fn, args)
+            else:
+                res = f"Unknown tool: {name}"
+            if name in _UNTRUSTED_TOOLS:
+                tainted = True
+            results.append((c.get("id") or f"call_{i}", c, res))
+            chain = chain or fn is None or name in _CHAINABLE_TOOLS
+        if not chain:
+            for _, _, res in results:
+                if res and res.strip():
+                    yield res.strip()
+            return
+        msgs.append({"role": "assistant", "content": "", "tool_calls": [
+            {"id": cid, "type": "function", "function": {"name": c["name"], "arguments": c.get("arguments") or "{}"}}
+            for cid, c, _ in results
+        ]})
+        for cid, _, res in results:
+            msgs.append({"role": "tool", "tool_call_id": cid, "content": res})
+    for _, _, res in results:
+        if res and res.strip():
+            yield res.strip()
+
+
+def _record_turn(session_id: str, user_text: str, reply: str, rich: bool) -> None:
+    if rich:
+        append_turn(session_id, "user", user_text, embed(user_text))
+        append_turn(session_id, "mike", reply, embed(reply))
+        threading.Thread(target=_extract_state_update, args=(session_id, user_text, reply), daemon=True).start()
+    else:
+        append_turn(session_id, "user", user_text, None)
+        append_turn(session_id, "mike", reply, None)
+    _maybe_run_memory_upkeep(session_id)
+
+
+_BUSY_LOCK = threading.Lock()
+_BUSY = [0]
+
+
+def is_busy() -> bool:
+    return _BUSY[0] > 0
+
+
+def _busy(delta: int) -> None:
+    with _BUSY_LOCK:
+        _BUSY[0] = max(0, _BUSY[0] + delta)
+
+
+def think(prompt: str, deep: bool = False, use_tools: bool = False, local_only: bool = False, max_steps: int = 2) -> str | None:
+    from streaming import StreamCut
+    targets = [t for t in [_local_target(deep)] if t] if local_only else _stream_targets(deep)
+    _busy(1)
+    try:
+        for target in targets:
+            t = dict(target)
+            if not use_tools:
+                t["tools"] = "none" if t["tools"] != "core" else "core"
+            try:
+                parts = list(_agent_stream(t, build_static_prompt(), [], prompt, max_steps))
+            except StreamCut:
+                continue
+            if parts:
+                return " ".join(parts)
+        return None
+    finally:
+        _busy(-1)
+
+
+def converse_stream(session_id: str, user_text: str, typed: bool = False, deep: bool = None, on_event=None):
+    _busy(1)
+    try:
+        yield from _converse_stream_inner(session_id, user_text, typed, deep, on_event)
+    finally:
+        _busy(-1)
+
+
+def _converse_stream_inner(session_id: str, user_text: str, typed: bool = False, deep: bool = None, on_event=None):
+    from streaming import StreamCut
+    from tools.safety_gate import handle_pending_confirmation
+    handled, pending_reply = handle_pending_confirmation(user_text)
+    if handled and pending_reply:
+        append_turn(session_id, "user", user_text, None)
+        append_turn(session_id, "mike", pending_reply, None)
+        yield pending_reply
+        return
+    try:
+        from tools.architect import handle_build_approval
+        build_reply = handle_build_approval(user_text)
+    except Exception:
+        build_reply = None
+    if build_reply:
+        _record_turn(session_id, user_text, build_reply, rich=False)
+        yield build_reply
+        return
+    fast_reply = _try_fast_action(user_text)
+    if not fast_reply:
+        from router import get_router, safe_route
+        fast_reply = safe_route(user_text)
+        if fast_reply:
+            try:
+                from memory.store import log_event
+                r = get_router()
+                log_event("router_hit", {"text": user_text[:120], "match": list(r.last_match) if r and r.last_match else None})
+            except Exception:
+                pass
+    if fast_reply:
+        _record_turn(session_id, user_text, fast_reply, rich=False)
+        yield fast_reply
+        return
+    deep = _wants_deep(user_text, typed) if deep is None else bool(deep)
+    system_prompt = build_static_prompt()
+    prompt_text = _with_context(_build_turn_context(session_id, user_text), user_text)
+    history = recent_turns(session_id, n=int(os.getenv("SHORT_TERM_TURN_WINDOW", "6")))
+    max_steps = int(os.getenv("MAX_AGENTIC_STEPS_DEEP", "6") if deep else os.getenv("MAX_AGENTIC_STEPS", "4"))
+    parts = []
+    for target in _stream_targets(deep):
+        if on_event:
+            on_event("provider", target["name"])
+        try:
+            for sentence in _agent_stream(target, system_prompt, history, prompt_text, max_steps, route_text=user_text, on_event=on_event):
+                parts.append(sentence)
+                yield sentence
+            if parts:
+                break
+        except StreamCut as exc:
+            try:
+                from memory.store import log_event
+                log_event("provider_error", {"provider": target["name"], "error": str(exc)[:200]})
+            except Exception:
+                pass
+            if "HTTP 429" in str(exc):
+                _COOLDOWN[target["name"]] = time.time() + float(os.getenv("PROVIDER_COOLDOWN_SEC", "60"))
+            if parts:
+                note = "I lost the connection there."
+                parts.append(note)
+                yield note
+                break
+    if not parts:
+        yield converse(session_id, user_text)
+        return
+    _record_turn(session_id, user_text, " ".join(parts), rich=True)
+
+
+def warm_brain() -> None:
+    def _go():
+        try:
+            from router import get_router
+            r = get_router()
+            if r is not None:
+                r.match("pause the music")
+        except Exception:
+            pass
+        try:
+            from streaming import warm
+            if _usable_key("GROQ_API_KEY"):
+                warm(["https://api.groq.com/openai/v1/models"])
+        except Exception:
+            pass
+        if os.getenv("LOCAL_BRAIN_ENABLED", "1") == "1":
+            try:
+                from local_brain import prefill_static
+                prefill_static(build_static_prompt(), _local_core_tools())
+            except Exception:
+                pass
+    threading.Thread(target=_go, daemon=True).start()
 
 
 def process_turn(user_input: str, session_id: str = "default") -> str:

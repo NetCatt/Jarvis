@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mike</title>
+<style>
+  :root {
+    --bg: #0f1113; --panel: #16191c; --line: #24282d; --text: #e6e3dc; --muted: #8b9096;
+    --accent: #d9a441; --you: #1d2a33; --err: #e06c5a;
+    --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 15px/1.55 "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column; }
+  header { display: flex; align-items: baseline; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 15px; letter-spacing: .08em; text-transform: uppercase; margin: 0; font-weight: 600; }
+  header .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); align-self: center; }
+  header .dot.on { background: #6fbf73; }
+  header .status { color: var(--muted); font-size: 12px; margin-left: auto; font-family: var(--mono); }
+  main { flex: 1; overflow-y: auto; padding: 24px 20px 8px; }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  .empty { color: var(--muted); margin-top: 18vh; text-align: center; }
+  .empty b { color: var(--text); font-weight: 600; display: block; font-size: 18px; margin-bottom: 6px; }
+  .msg { margin: 0 0 18px; white-space: pre-wrap; word-wrap: break-word; }
+  .msg.you { background: var(--you); padding: 10px 14px; border-radius: 10px; margin-left: 15%; }
+  .msg.mike { padding: 2px 2px; }
+  .msg.mike .who { color: var(--accent); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 2px; }
+  .msg.err { color: var(--err); }
+  .trace { color: var(--muted); font: 12px/1.5 var(--mono); margin: 4px 0 6px; }
+  .trace.live::after { content: " \2026"; animation: blink 1.2s infinite; }
+  details.think { color: var(--muted); font-size: 13px; margin: 2px 0 6px; }
+  details.think summary { cursor: pointer; font-family: var(--mono); font-size: 12px; }
+  details.think div { white-space: pre-wrap; max-height: 220px; overflow-y: auto; border-left: 2px solid var(--line); padding-left: 10px; margin-top: 4px; }
+  pre { background: #0a0c0d; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-x: auto; font: 13px/1.5 var(--mono); white-space: pre; }
+  code { font-family: var(--mono); font-size: 13px; background: #0a0c0d; padding: 1px 4px; border-radius: 4px; }
+  a { color: var(--accent); }
+  footer { border-top: 1px solid var(--line); padding: 12px 20px 16px; background: var(--panel); }
+  form { max-width: 760px; margin: 0 auto; display: flex; gap: 10px; align-items: flex-end; }
+  textarea { flex: 1; resize: none; min-height: 44px; max-height: 200px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; font: inherit; outline: none; }
+  textarea:focus { border-color: var(--accent); }
+  button { background: var(--accent); color: #17130a; border: 0; border-radius: 10px; padding: 0 18px; height: 44px; font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  .opts { max-width: 760px; margin: 8px auto 0; display: flex; gap: 18px; color: var(--muted); font-size: 13px; }
+  .opts label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  @keyframes blink { 50% { opacity: .2; } }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span><h1>Mike</h1>
+  <span class="status" id="status">connecting</span>
+</header>
+<main id="log"><div class="wrap" id="wrap">
+  <div class="empty" id="empty"><b>Type to Mike.</b>Same Mike, same memory as the voice. Long questions get the deep-think gear.</div>
+</div></main>
+<footer>
+  <form id="form">
+    <textarea id="input" rows="1" placeholder="Ask anything, paste code, or say 'think hard about...'" autofocus></textarea>
+    <button id="send" type="submit">Send</button>
+  </form>
+  <div class="opts">
+    <label><input type="checkbox" id="speak"> Also speak replies</label>
+    <label><input type="checkbox" id="deep"> Deep think</label>
+  </div>
+</footer>
+<script>
+const TOKEN = "{{TOKEN}}";
+const wrap = document.getElementById("wrap"), log = document.getElementById("log");
+const input = document.getElementById("input"), send = document.getElementById("send");
+
+function esc(s) { return s.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function render(text) {
+  const parts = text.split(/```/);
+  return parts.map((p, i) => {
+    if (i % 2) { return "<pre>" + esc(p.replace(/^[a-zA-Z0-9_+-]*\n/, "")) + "</pre>"; }
+    let h = esc(p).replace(/`([^`]+)`/g, "<code>$1</code>");
+    return h.replace(/(https?:\/\/[^\s)<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+  }).join("");
+}
+function add(cls, html) {
+  document.getElementById("empty")?.remove();
+  const d = document.createElement("div"); d.className = "msg " + cls; d.innerHTML = html; wrap.appendChild(d);
+  log.scrollTop = log.scrollHeight; return d;
+}
+async function status() {
+  try {
+    const r = await fetch("/api/status", { headers: { "X-Mike-Token": TOKEN } });
+    const s = await r.json();
+    document.getElementById("dot").classList.toggle("on", !!s.local);
+    const used = Object.entries(s.providers || {}).map(([k, v]) => `${k.replace("groq:", "")} ${v}`).join(" \u00b7 ");
+    document.getElementById("status").textContent = (s.local ? "local brain ready" : "local brain offline") + (used ? " \u00b7 cloud today: " + used : "");
+  } catch (e) { document.getElementById("status").textContent = "Mike is not reachable"; }
+}
+async function ask(text) {
+  add("you", esc(text));
+  const box = add("mike", '<div class="who">Mike</div>');
+  const trace = document.createElement("div"); trace.className = "trace live"; trace.textContent = "thinking"; box.appendChild(trace);
+  const think = document.createElement("details"); think.className = "think"; think.innerHTML = "<summary>thinking</summary><div></div>";
+  const body = document.createElement("div"); box.appendChild(body);
+  let answer = "", thought = "";
+  send.disabled = true;
+  try {
+    const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json", "X-Mike-Token": TOKEN },
+      body: JSON.stringify({ text, speak: document.getElementById("speak").checked, deep: document.getElementById("deep").checked || null }) });
+    if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || ("HTTP " + r.status)); }
+    const reader = r.body.getReader(), dec = new TextDecoder(); let buf = "";
+    while (true) {
+      const { value, done } = await reader.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 2);
+        if (!line.startsWith("data:")) continue;
+        const ev = JSON.parse(line.slice(5));
+        if (ev.type === "sentence") { answer += (answer ? " " : "") + ev.text; body.innerHTML = render(answer); trace.textContent = "answering"; }
+        else if (ev.type === "thinking") { thought += ev.text; if (!think.isConnected) box.insertBefore(think, body); think.querySelector("div").textContent = thought; }
+        else if (ev.type === "tool") { trace.textContent = "using " + ev.name.replace(/_/g, " ") + (ev.args && (ev.args.query || ev.args.url) ? ": " + (ev.args.query || ev.args.url) : ""); }
+        else if (ev.type === "provider") { trace.textContent = ev.name === "local" ? "thinking on this laptop" : "thinking with " + ev.name.replace("groq:", "Groq "); }
+        else if (ev.type === "error") { add("err", esc(ev.text)); }
+        log.scrollTop = log.scrollHeight;
+      }
+    }
+    trace.classList.remove("live"); trace.remove();
+    if (!answer) body.innerHTML = "<span style='color:var(--muted)'>No answer came back.</span>";
+  } catch (e) {
+    trace.remove(); add("err", "Couldn't reach Mike: " + esc(e.message));
+  } finally { send.disabled = false; input.focus(); status(); }
+}
+document.getElementById("form").addEventListener("submit", e => {
+  e.preventDefault(); const t = input.value.trim(); if (!t || send.disabled) return; input.value = ""; input.style.height = ""; ask(t);
+});
+input.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); document.getElementById("form").requestSubmit(); } });
+input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 200) + "px"; });
+status(); setInterval(status, 15000);
+</script>
+</body>
+</html>

@@ -10,6 +10,11 @@ APP_MAP = {
     "edge": "msedge",
     "terminal": "wt",
     "bash": "C:/Program Files/Git/git-bash.exe",
+    "windows camera": "microsoft.windows.camera:",
+    "settings": "ms-settings:",
+    "calculator": "calc",
+    "notepad": "notepad",
+    "explorer": "explorer",
 }
 
 
@@ -17,7 +22,7 @@ def open_app(app_name: str) -> str:
     name = app_name.lower().strip()
     target = APP_MAP.get(name, name)
     try:
-        if os.path.exists(target):
+        if os.path.exists(target) or target.endswith(":"):
             os.startfile(target)
             return f"Opened {app_name}."
         subprocess.Popen([target], shell=True)

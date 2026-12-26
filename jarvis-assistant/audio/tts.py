@@ -1,6 +1,7 @@
 import atexit
 import json
 import os
+import queue
 import re
 import subprocess
 import threading
@@ -14,15 +15,76 @@ _STOP_SPEAKING = threading.Event()
 _SPEAK_THREAD = None
 _SPEAK_GEN = 0
 
+_STREAM_CANCEL = 0
+_STREAMS_ACTIVE = 0
+_STREAM_LOCK = threading.Lock()
+
 def is_speaking() -> bool:
     global _IS_SPEAKING
-    return _IS_SPEAKING
+    return _IS_SPEAKING or _STREAMS_ACTIVE > 0
+
+class SpeechStream:
+    def __init__(self, emotion: str = "focused", chunk_chars: int = None):
+        global _STREAMS_ACTIVE
+        stop_speaking()
+        self._emotion = emotion
+        self._limit = chunk_chars or int(os.getenv("SPEECH_CHUNK_CHARS", "300"))
+        self._q = queue.Queue()
+        self._cancel_at = _STREAM_CANCEL
+        self._first = True
+        with _STREAM_LOCK:
+            _STREAMS_ACTIVE += 1
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def put(self, text: str) -> None:
+        if text and text.strip():
+            self._q.put(text.strip())
+
+    def close(self) -> None:
+        self._q.put(None)
+
+    def wait(self, timeout: float = None) -> None:
+        self._thread.join(timeout)
+
+    def cancelled(self) -> bool:
+        return self._cancel_at != _STREAM_CANCEL
+
+    def _run(self) -> None:
+        global _STREAMS_ACTIVE
+        try:
+            done = False
+            while not done:
+                item = self._q.get()
+                if item is None or self.cancelled():
+                    break
+                chunk = [item]
+                if not self._first:
+                    size = len(item)
+                    while size < self._limit:
+                        try:
+                            nxt = self._q.get_nowait()
+                        except queue.Empty:
+                            break
+                        if nxt is None:
+                            done = True
+                            break
+                        chunk.append(nxt)
+                        size += len(nxt) + 1
+                self._first = False
+                speak(" ".join(chunk), emotion=self._emotion)
+                if self.cancelled():
+                    break
+        finally:
+            with _STREAM_LOCK:
+                _STREAMS_ACTIVE -= 1
 
 def stop_speaking() -> None:
-    global _IS_SPEAKING, _SPEAK_GEN
+    global _IS_SPEAKING, _SPEAK_GEN, _STREAM_CANCEL
     with _SPEAKING_LOCK:
         _SPEAK_GEN += 1
         _IS_SPEAKING = False
+        _STREAM_CANCEL += 1
     _STOP_SPEAKING.set()
 
 def _chunk_speech_text(text: str, limit: int = 320) -> list[str]:

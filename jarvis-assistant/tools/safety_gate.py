@@ -34,6 +34,11 @@ def evaluate_tool_safety(call_name: str, args: dict) -> tuple[str, str]:
             return "CONFIRM", "Just to be sure, Fas — want me to close that?"
     return "EXECUTE", "OK"
 
+def request_confirmation(call_name: str, args: dict, prompt: str) -> str:
+    global _PENDING_ACTION
+    _PENDING_ACTION = {"call_name": call_name, "args": args, "time": time.time()}
+    return prompt
+
 def handle_pending_confirmation(user_text: str) -> tuple[bool, str | None]:
     global _PENDING_ACTION
     if not _PENDING_ACTION:
