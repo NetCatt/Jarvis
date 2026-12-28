@@ -762,7 +762,7 @@ def _local_target(tools: str = "none") -> dict | None:
         "read_timeout": float(os.getenv("LOCAL_FIRST_CHUNK_SEC", "20")),
         "extra": {"temperature": 0.3, "cache_prompt": True, "thinking_budget_tokens": 0, "chat_template_kwargs": {"enable_thinking": False}},
         "tools": tools,
-        "max_tokens": int(os.getenv("LOCAL_STREAM_MAX_TOKENS", "240")),
+        "max_tokens": int(os.getenv("LOCAL_STREAM_MAX_TOKENS", "700")),
     }
 
 
@@ -962,24 +962,32 @@ def _agent_stream(target: dict, system_prompt: str, history: list, user_text: st
             yield res.strip()
 
 
+def _looping(said: list, sentence: str) -> bool:
+    if len(sentence.split()) < 3:
+        return False
+    low = [s.lower() for s in (*said, sentence)]
+    if low[-1] in low[:-1]:
+        return True
+    return len(low) > 2 and len({" ".join(s.split()[:2]) for s in low[-3:]}) == 1
+
+
 def _local_chat_stream(target: dict, session_id: str, user_text: str):
     from local_chat import CHAT
     from streaming import SentenceSplitter
     splitter = SentenceSplitter()
-    said = 0
-    most = int(os.getenv("LOCAL_MAX_SENTENCES", "4"))
+    said = []
     with contextlib.closing(CHAT.stream(target, session_id, user_text)) as words:
         for text in words:
             for s in splitter.feed(text):
                 s = _clean_sentence(s)
                 if s:
-                    said += 1
-                    yield s
-                    if said >= most:
+                    if _looping(said, s):
                         return
+                    said.append(s)
+                    yield s
     for s in splitter.flush():
         s = _clean_sentence(s)
-        if s and (not said or s[-1] in ".!?\"'"):
+        if s and not _looping(said, s) and (not said or s[-1] in ".!?\"'"):
             yield s
 
 

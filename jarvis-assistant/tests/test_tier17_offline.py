@@ -165,8 +165,18 @@ def test_a_leaked_marker_ends_the_answer(temp_db, monkeypatch):
     assert 2 not in local_chat.CHAT.prompt()
 
 
-def test_spoken_answers_stop_after_four_sentences(temp_db, monkeypatch):
-    assert len(_says(monkeypatch, *[f"Point {i} stands. " for i in range(9)])) == 4
+def test_long_answers_are_not_cut(temp_db, monkeypatch):
+    assert len(_says(monkeypatch, *[f"Point {i} stands. " for i in range(9)])) == 9
+
+
+def test_a_looping_answer_stops_at_the_first_repeat(temp_db, monkeypatch):
+    loop = ["Six months is short. "] + ["You need a real customer. "] * 9
+    assert _says(monkeypatch, *loop) == ["Six months is short.", "You need a real customer."]
+
+
+def test_an_answer_stuck_on_one_opening_stops(temp_db, monkeypatch):
+    told = _says(monkeypatch, *[f"You start because of reason {i}. " for i in range(9)])
+    assert len(told) == 2
 
 
 @pytest.mark.parametrize("finished", [True, False])
