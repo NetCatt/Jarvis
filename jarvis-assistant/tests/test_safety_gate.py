@@ -37,7 +37,7 @@ def test_safety_gate_timeout():
     assert status == "CONFIRM"
 
     from tools import safety_gate
-    safety_gate._PENDING_ACTION["time"] = time.time() - 10.0
+    safety_gate._PENDING_ACTION["time"] = time.time() - 31.0
 
     handled, reply = handle_pending_confirmation("yes")
     assert handled is False

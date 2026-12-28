@@ -105,6 +105,9 @@ def _get_access_token() -> str:
 
 
 def _tasks_rest(method: str, path: str, body: dict = None) -> dict:
+    from net import online
+    if not online():
+        raise ConnectionError("No internet right now, so I can't reach Google Tasks.")
     token = _get_access_token()
     if not token:
         return {}
@@ -318,7 +321,6 @@ def _add_local_task(target: str, title: str, notes: str, due_date: str, parent: 
 
 
 def add_task(title: str, notes: str = "", due_date: str = "", list_name: str = "", parent: str = "") -> str:
-    """Add a task; with `parent`, it becomes a subtask of that task (Google Tasks nests it under the parent)."""
     title, notes, due_date = title.strip(), notes.strip(), due_date.strip()
     target = list_name or _default_list_name()
     label = f"'{target}'" if list_name else "Daily Agenda"
@@ -340,7 +342,6 @@ def add_task(title: str, notes: str = "", due_date: str = "", list_name: str = "
 
 
 def ensure_project_task(list_name: str, project: str) -> str:
-    """Id of the open top-level task named `project` in `list_name`, created if missing. Project updates nest under it."""
     title = project.strip()
     existing = next(
         (t for t in get_open_tasks_raw(list_name) if not t.get("parent") and t.get("title", "").strip().lower() == title.lower()),

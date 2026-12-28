@@ -71,7 +71,7 @@ def test_typed_turn_shares_voice_memory(temp_db, monkeypatch):
     monkeypatch.setattr(brain, "_try_fast_action", lambda t: None)
     monkeypatch.setattr(brain, "_build_turn_context", lambda s, u: "")
     monkeypatch.setattr(brain, "_extract_state_update", lambda *a: None)
-    target = {"name": "local", "url": "u", "headers": {}, "model": "m", "read_timeout": 1.0, "extra": {}, "tools": "none", "max_tokens": 10}
+    target = {"name": "groq:x", "url": "u", "headers": {}, "model": "m", "read_timeout": 1.0, "extra": {}, "tools": "none", "max_tokens": 10}
     monkeypatch.setattr(brain, "_stream_targets", lambda deep: [target])
     monkeypatch.setattr(streaming, "chat_stream", lambda *a, **k: iter([("text", "Noted.")]))
     srv = cs.make_server(port=0, token="t", session_id="voice")

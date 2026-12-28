@@ -3,7 +3,7 @@ from memory.store import _connect, init_db
 
 
 def recall(
-    query: str, session_id: str | None = None, k: int = 4, max_chars: int = 600
+    query: str, session_id: str | None = None, k: int = 4, max_chars: int = 600, include_private: bool = False
 ) -> list[str]:
     init_db()
     if not query or not isinstance(query, str):
@@ -16,13 +16,13 @@ def recall(
     try:
         if session_id:
             rows = conn.execute(
-                "SELECT role, content, bm25(conversations_fts) AS rank FROM conversations_fts WHERE conversations_fts MATCH ? AND session_id = ? ORDER BY rank LIMIT ?",
-                (match_query, session_id, k * 2),
+                "SELECT role, content, bm25(conversations_fts) AS rank FROM conversations_fts WHERE conversations_fts MATCH ? AND session_id = ? AND (? OR CAST(turn_id AS INTEGER) NOT IN (SELECT id FROM conversations WHERE private = 1)) ORDER BY rank LIMIT ?",
+                (match_query, session_id, include_private, k * 2),
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT role, content, bm25(conversations_fts) AS rank FROM conversations_fts WHERE conversations_fts MATCH ? ORDER BY rank LIMIT ?",
-                (match_query, k * 2),
+                "SELECT role, content, bm25(conversations_fts) AS rank FROM conversations_fts WHERE conversations_fts MATCH ? AND (? OR CAST(turn_id AS INTEGER) NOT IN (SELECT id FROM conversations WHERE private = 1)) ORDER BY rank LIMIT ?",
+                (match_query, include_private, k * 2),
             ).fetchall()
     except Exception:
         return []

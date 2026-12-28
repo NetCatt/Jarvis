@@ -5,7 +5,7 @@
 - **CPU**: 11th Gen Intel Core i3-1115G4 (2 Cores / 4 Threads)
 - **RAM**: 8.00 GB (7.75 GB usable, ~355 MB free physical RAM)
 - **Resident Process Cap**: ~45 MB RSS for the lightweight deterministic command path (tasks/apps/media — unchanged). The full conversational path with offline STT (`vosk-model-en-us-0.22-lgraph`) and episodic embeddings (`model2vec`) both loaded runs ~460 MB RSS — measured directly, not estimated. This is a deliberate trade-off, made explicitly (not by default): the smaller `vosk-model-small-en-us-0.15` (~236 MB) was tried first and upgraded on request for better transcription accuracy, since STT errors were directly causing the bad-conversation symptoms this whole rebuild exists to fix. On this machine's 8GB total RAM, ~460MB is accepted as negligible in absolute terms; revisit only if free RAM is observed under real pressure.
-- **Banned Libraries**: torch, onnxruntime, pygame, watchdog daemon
+- **Banned Libraries**: torch, pygame, watchdog daemon. `onnxruntime` is allowed only for the offline voice and face recognition, and must be imported lazily
 
 ## 2. Squad Roles & Responsibilities
 - **Lead ML Architect**: System topology, linearity, token/quota budget, agent task reconciliation.

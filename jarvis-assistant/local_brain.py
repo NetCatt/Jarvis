@@ -8,6 +8,8 @@ import subprocess
 import time
 import urllib.request
 
+from child_guard import close_with_us
+
 _SERVER_PROC = None
 _VLM_PROC = None
 _ORIG_URLOPEN = urllib.request.urlopen
@@ -19,8 +21,6 @@ def _local_open(req_or_url, timeout: float = 5.0):
     return _LOCAL_OPENER.open(req_or_url, timeout=timeout)
 _VLM_MODELS = {
     "qwen3.5": ("models/vlm/qwen3.5/Qwen3.5-0.8B-Q4_K_M.gguf", "models/vlm/qwen3.5/mmproj-F16.gguf"),
-    "lfm2.5-vl": ("models/vlm/lfm2.5-vl/LFM2.5-VL-450M-Q4_K_M.gguf", "models/vlm/lfm2.5-vl/mmproj-LFM2.5-VL-450m-Q8_0.gguf"),
-    "smolvlm2": ("models/vlm/smolvlm2/SmolVLM2-500M-Video-Instruct-Q8_0.gguf", "models/vlm/smolvlm2/mmproj-SmolVLM2-500M-Video-Instruct-Q8_0.gguf"),
 }
 
 LOCAL_SYSTEM_PROMPT = (
@@ -59,15 +59,20 @@ def is_server_running() -> bool:
     except Exception:
         return False
 
+def _pin_args() -> list[str]:
+    import psutil
+    cores, logical = psutil.cpu_count(logical=False) or 0, psutil.cpu_count() or 0
+    if os.getenv("LOCAL_BRAIN_PIN", "1") != "1" or logical != cores * 2 or int(os.getenv("LOCAL_BRAIN_THREADS", "2")) != cores:
+        return []
+    one_per_core = sum(1 << (2 * i) for i in range(cores))
+    return ["-C", f"{one_per_core:x}", "--cpu-strict", "1", "-Cb", f"{(1 << logical) - 1:x}"]
+
 def start_local_server() -> bool:
     global _SERVER_PROC
     if is_server_running():
         return True
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    default_model = os.path.join(base_dir, "models", "Qwen_Qwen3-1.7B-Q4_0.gguf")
-    if not os.path.exists(default_model):
-        default_model = os.path.join(base_dir, "models", "Qwen_Qwen3-1.7B-Q4_K_M.gguf")
-    model_path = os.getenv("LOCAL_BRAIN_MODEL_PATH", "").strip() or default_model
+    model_path = os.getenv("LOCAL_BRAIN_MODEL_PATH", "").strip() or os.path.join(base_dir, "models", "Qwen3.5-2B-Q4_0.gguf")
     if not os.path.exists(model_path):
         return False
     runner_path = os.path.join(base_dir, "tools", "bin", "llama-server.exe")
@@ -88,18 +93,13 @@ def start_local_server() -> bool:
         "--parallel", "1",
         "--reasoning", os.getenv("LOCAL_BRAIN_REASONING", "on"),
         "--reasoning-format", "deepseek",
-        "--reasoning-budget", os.getenv("LOCAL_BRAIN_REASONING_BUDGET", "600"),
+        "--reasoning-budget", os.getenv("LOCAL_BRAIN_REASONING_BUDGET", "0"),
         "--reasoning-budget-message", os.getenv("LOCAL_BRAIN_BUDGET_MESSAGE", "Okay, time to answer."),
-        "--cache-reuse", os.getenv("LOCAL_BRAIN_CACHE_REUSE", "256"),
+        "--cache-ram", os.getenv("LOCAL_BRAIN_CACHE_RAM_MB", "256"),
         "--port", str(port),
         "--host", "127.0.0.1",
     ]
-    slot_dir = os.path.join(base_dir, "data", "slots")
-    try:
-        os.makedirs(slot_dir, exist_ok=True)
-        cmd += ["--slot-save-path", slot_dir]
-    except OSError:
-        pass
+    cmd += _pin_args()
     spec = os.getenv("LOCAL_BRAIN_SPEC", "").strip()
     if spec and spec != "none":
         cmd += ["--spec-type", spec]
@@ -111,7 +111,8 @@ def start_local_server() -> bool:
             stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
-        deadline = time.time() + 15.0
+        close_with_us(_SERVER_PROC)
+        deadline = time.time() + 40.0
         while time.time() < deadline:
             if is_server_running():
                 return True
@@ -119,52 +120,6 @@ def start_local_server() -> bool:
     except Exception:
         return False
     return is_server_running()
-
-def _slot_call(action: str, filename: str, timeout: float = 120.0) -> bool:
-    port = get_server_port()
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/slots/0?action={action}",
-        data=json.dumps({"filename": filename}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
-    try:
-        with _local_open(req, timeout=timeout) as resp:
-            return resp.status == 200
-    except Exception:
-        return False
-
-
-def prefill_static(system_prompt: str, tools: list) -> bool:
-    import hashlib
-    if not is_server_running() and not start_local_server():
-        return False
-    model_path = os.getenv("LOCAL_BRAIN_MODEL_PATH", "default")
-    flags = [os.getenv(k, "") for k in ("LOCAL_BRAIN_KV", "LOCAL_BRAIN_FA", "LOCAL_BRAIN_CTX", "LOCAL_BRAIN_SPEC")]
-    key = hashlib.sha1(json.dumps([model_path, system_prompt, tools, flags], sort_keys=True).encode("utf-8")).hexdigest()[:16]
-    filename = f"mike_static_{key}.bin"
-    restored = _slot_call("restore", filename)
-    payload = {
-        "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": "Hi."}],
-        "max_tokens": 1,
-        "thinking_budget_tokens": 0,
-        "cache_prompt": True,
-    }
-    if tools:
-        payload["tools"] = tools
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{get_server_port()}/v1/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
-    try:
-        with _local_open(req, timeout=float(os.getenv("LOCAL_PREFILL_TIMEOUT_SEC", "300"))) as resp:
-            resp.read()
-    except Exception:
-        return False
-    if not restored:
-        _slot_call("save", filename)
-    return True
-
 
 def stop_local_server() -> None:
     global _SERVER_PROC
@@ -215,6 +170,7 @@ def start_local_vlm_server() -> bool:
         "--cache-type-k", "q8_0",
         "--cache-type-v", "q8_0",
         "--parallel", "1",
+        "--cache-ram", "0",
         "--reasoning", "on",
         "--reasoning-format", "deepseek",
         "--reasoning-budget", os.getenv("LOCAL_VLM_REASONING_BUDGET", "128"),
@@ -228,6 +184,7 @@ def start_local_vlm_server() -> bool:
             stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
+        close_with_us(_VLM_PROC)
         deadline = time.time() + 35.0
         while time.time() < deadline:
             if is_vlm_running():

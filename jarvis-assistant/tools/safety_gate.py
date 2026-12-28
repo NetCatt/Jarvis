@@ -14,7 +14,7 @@ _DENY_PATTERNS = re.compile(
 _HIGH_RISK_KEYS = {("ctrl", "w"), ("alt", "f4"), ("ctrl", "shift", "w")}
 
 _PENDING_ACTION = None
-_CONFIRM_WINDOW_SEC = 6.0
+_CONFIRM_WINDOW_SEC = 30.0
 
 def evaluate_tool_safety(call_name: str, args: dict) -> tuple[str, str]:
     global _PENDING_ACTION
@@ -51,8 +51,8 @@ def handle_pending_confirmation(user_text: str) -> tuple[bool, str | None]:
     if low in ("yes", "do it", "confirm", "yeah", "yep", "sure", "proceed", "go ahead"):
         action = _PENDING_ACTION
         _PENDING_ACTION = None
-        from tools import TOOL_MAP
-        fn = TOOL_MAP.get(action["call_name"])
+        from tools import PRIVATE_TOOL_MAP, TOOL_MAP
+        fn = TOOL_MAP.get(action["call_name"]) or PRIVATE_TOOL_MAP.get(action["call_name"])
         if fn:
             try:
                 res = str(fn(**action["args"]))

@@ -161,9 +161,9 @@ def test_cloud_target_skipped_when_daily_cap_reached(temp_db, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "")
     monkeypatch.setenv("OPENROUTER_API_KEY", "")
     monkeypatch.setenv("GROQ_DAILY_CAP", "2")
-    monkeypatch.setattr(brain, "_local_target", lambda deep: None)
+    monkeypatch.setattr(brain, "_local_target", lambda tools: None)
     first = brain._cloud_targets()[0]["name"]
     record_provider_use(first)
     record_provider_use(first)
-    names = [t["name"] for t in brain._stream_targets(True)]
+    names = [t["name"] for t in brain._stream_targets("deep")]
     assert first not in names and names

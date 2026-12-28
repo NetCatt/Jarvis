@@ -11,6 +11,10 @@ _CLIENT_LOCK = threading.Lock()
 _CLIENT = None
 
 
+class LocalSpeech(str):
+    pass
+
+
 class StreamCut(Exception):
     pass
 

@@ -1,4 +1,3 @@
-import atexit
 import json
 import os
 import queue
@@ -8,7 +7,10 @@ import threading
 import urllib.request
 import sounddevice as sd
 
-_KOKORO_PROC = None
+from audio import local_voice
+from net import online
+from streaming import LocalSpeech
+
 _SPEAKING_LOCK = threading.Lock()
 _IS_SPEAKING = False
 _STOP_SPEAKING = threading.Event()
@@ -32,6 +34,9 @@ class SpeechStream:
         self._q = queue.Queue()
         self._cancel_at = _STREAM_CANCEL
         self._first = True
+        self._started = False
+        self._waiting = []
+        self._lock = threading.Lock()
         with _STREAM_LOCK:
             _STREAMS_ACTIVE += 1
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -39,9 +44,27 @@ class SpeechStream:
 
     def put(self, text: str) -> None:
         if text and text.strip():
-            self._q.put(text.strip())
+            item = LocalSpeech(text.strip()) if isinstance(text, LocalSpeech) or not _cloud_voice() else text.strip()
+            if not isinstance(item, LocalSpeech):
+                self._q.put(item)
+                return
+            if local_voice.is_fixed(item):
+                self._q.put(item)
+                return
+            pieces = _breaths(str(item), 160 if self._started else 80)
+            if not self._started and local_voice.available():
+                local_voice.prepare(pieces[0], self._emotion)
+            self._started = True
+            with self._lock:
+                self._waiting.extend(pieces)
+            for piece in pieces:
+                self._q.put(LocalSpeech(piece))
 
     def close(self) -> None:
+        if local_voice.available() and not self.cancelled():
+            with self._lock:
+                for piece in self._waiting:
+                    local_voice.prepare(piece, self._emotion)
         self._q.put(None)
 
     def wait(self, timeout: float = None) -> None:
@@ -58,7 +81,15 @@ class SpeechStream:
                 item = self._q.get()
                 if item is None or self.cancelled():
                     break
+                if isinstance(item, LocalSpeech):
+                    self._first = False
+                    with self._lock:
+                        if item in self._waiting:
+                            self._waiting.remove(item)
+                    speak(item, emotion=self._emotion)
+                    continue
                 chunk = [item]
+                held = None
                 if not self._first:
                     size = len(item)
                     while size < self._limit:
@@ -69,10 +100,15 @@ class SpeechStream:
                         if nxt is None:
                             done = True
                             break
+                        if isinstance(nxt, LocalSpeech):
+                            held = nxt
+                            break
                         chunk.append(nxt)
                         size += len(nxt) + 1
                 self._first = False
                 speak(" ".join(chunk), emotion=self._emotion)
+                if held and not self.cancelled():
+                    speak(held, emotion=self._emotion)
                 if self.cancelled():
                     break
         finally:
@@ -86,6 +122,7 @@ def stop_speaking() -> None:
         _IS_SPEAKING = False
         _STREAM_CANCEL += 1
     _STOP_SPEAKING.set()
+    local_voice.drop_pending()
 
 def _chunk_speech_text(text: str, limit: int = 320) -> list[str]:
     clean = re.sub(r"\s+", " ", (text or "").strip())
@@ -102,6 +139,50 @@ def _chunk_speech_text(text: str, limit: int = 320) -> list[str]:
     if cur:
         chunks.append(cur)
     return chunks
+
+def _breaths(text: str, limit: int) -> list[str]:
+    out = []
+    while len(text) > limit:
+        cut = re.search(r"^.{30,}?[,;:]\s(?=.{30})", text)
+        if not cut:
+            break
+        out.append(text[:cut.end()].strip())
+        text = text[cut.end():].strip()
+    return out + [text]
+
+
+def _cloud_voice() -> bool:
+    return bool(os.getenv("FISH_AUDIO_KEY") and os.getenv("FISH_AUDIO_MODEL_ID")) and online()
+
+
+def _speak_local(text: str, emotion: str = "focused") -> bool:
+    if not local_voice.available():
+        return False
+    parts = [text.strip()]
+    for part in parts:
+        local_voice.prepare(part, emotion)
+    with sd.OutputStream(samplerate=24000, channels=1, dtype="float32") as stream:
+        for part in parts:
+            if _STOP_SPEAKING.is_set():
+                break
+            audio, _ = local_voice.take(part, emotion)
+            for i in range(0, len(audio), 2400):
+                if _STOP_SPEAKING.is_set():
+                    stream.abort()
+                    return True
+                stream.write(audio[i:i + 2400].reshape(-1, 1))
+    return True
+
+
+def _open_fish(req):
+    wait = float(os.getenv("FISH_TIMEOUT_SEC", "10"))
+    try:
+        return urllib.request.urlopen(req, timeout=wait)
+    except OSError:
+        if _STOP_SPEAKING.is_set():
+            raise
+        return urllib.request.urlopen(req, timeout=wait)
+
 
 def _speak_fish_stream(text: str, emotion: str = "focused") -> bool:
     key = os.getenv("FISH_AUDIO_KEY")
@@ -135,7 +216,7 @@ def _speak_fish_stream(text: str, emotion: str = "focused") -> bool:
                     "model": "s2.1-pro-free",
                 },
             )
-            with urllib.request.urlopen(req, timeout=30.0) as resp:
+            with _open_fish(req) as resp:
                 while not _STOP_SPEAKING.is_set():
                     chunk = resp.read(4096)
                     if not chunk:
@@ -158,71 +239,6 @@ def _speak_fish_stream(text: str, emotion: str = "focused") -> bool:
             stream.stop()
     return True
 
-def _get_kokoro_worker():
-    global _KOKORO_PROC
-    if _KOKORO_PROC is not None and _KOKORO_PROC.poll() is None:
-        return _KOKORO_PROC
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    py_path = os.path.join(base_dir, ".venv-kokoro", "Scripts", "python.exe")
-    worker_script = os.path.join(base_dir, "audio", "kokoro_worker.py")
-    voice_path = os.path.join(base_dir, "data", "ross.pt")
-    if not os.path.exists(py_path) or not os.path.exists(worker_script) or not os.path.exists(voice_path):
-        return None
-    try:
-        proc = subprocess.Popen(
-            [py_path, worker_script],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-        )
-        while True:
-            line = proc.stdout.readline()
-            if not line:
-                break
-            if line.strip() == "READY":
-                _KOKORO_PROC = proc
-                return _KOKORO_PROC
-        proc.terminate()
-        return None
-    except Exception:
-        return None
-
-def _speak_kokoro(text: str, emotion: str = "focused") -> bool:
-    worker = _get_kokoro_worker()
-    if not worker:
-        return False
-    speed = 1.15 if emotion == "urgent" else 0.95 if emotion in ("collaborative", "empathetic") else 1.05 if emotion == "witty" else 1.0
-    payload = json.dumps({"text": text, "speed": speed}) + "\n"
-    try:
-        worker.stdin.write(payload)
-        worker.stdin.flush()
-        resp_line = worker.stdout.readline()
-        if not resp_line:
-            return False
-        res = json.loads(resp_line.strip())
-        return res.get("status") == "done"
-    except Exception:
-        return False
-
-def _cleanup_kokoro():
-    global _KOKORO_PROC
-    if _KOKORO_PROC is not None:
-        try:
-            if _KOKORO_PROC.poll() is None:
-                _KOKORO_PROC.stdin.write("CMD:STOP\n")
-                _KOKORO_PROC.stdin.flush()
-                _KOKORO_PROC.wait(timeout=1.0)
-        except Exception:
-            try:
-                _KOKORO_PROC.terminate()
-            except Exception:
-                pass
-        _KOKORO_PROC = None
-
-atexit.register(_cleanup_kokoro)
-
 def _speak_sapi(text: str, emotion: str = "focused") -> None:
     rate = 2 if emotion == "urgent" else -1 if emotion == "collaborative" else 1 if emotion == "inquisitive" else 0
     clean = text.replace("'", " ").replace('"', " ")
@@ -239,26 +255,20 @@ def speak(text: str, emotion: str = "focused") -> None:
         my_gen = _SPEAK_GEN
         _IS_SPEAKING = True
     try:
-        engine = os.getenv("TTS_ENGINE", "fish_audio").lower()
-        if engine == "kokoro" or os.getenv("ENABLE_KOKORO_TTS", "0") == "1":
-            try:
-                if _speak_kokoro(text, emotion=emotion):
-                    return
-            except Exception:
-                pass
         try:
-            if _speak_fish_stream(text, emotion=emotion):
+            if not isinstance(text, LocalSpeech) and _cloud_voice() and _speak_fish_stream(text, emotion=emotion):
                 return
         except Exception:
             pass
         if _STOP_SPEAKING.is_set():
             return
-        if engine != "sapi" and os.getenv("ENABLE_KOKORO_FALLBACK", "0") == "1":
-            try:
-                if _speak_kokoro(text, emotion=emotion):
-                    return
-            except Exception:
-                pass
+        try:
+            if _speak_local(text, emotion=emotion):
+                return
+        except Exception:
+            pass
+        if _STOP_SPEAKING.is_set():
+            return
         try:
             _speak_sapi(text, emotion=emotion)
         except Exception:

@@ -169,7 +169,14 @@ def main(max_jobs: int = 0) -> None:
     threading.Thread(target=_heartbeat_loop, args=(stop,), daemon=True).start()
     done = 0
     try:
+        import psutil
+        try:
+            owner = psutil.Process(os.getppid())
+        except psutil.Error:
+            owner = None
         while True:
+            if owner and not owner.is_running():
+                break
             if get_control("pause", "0") == "1":
                 time.sleep(0.5)
                 continue

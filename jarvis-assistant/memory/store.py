@@ -10,6 +10,7 @@ import time
 _CONN = None
 _INITIALIZED = False
 _DB_LOCK = threading.RLock()
+_PRIVATE_PREDICATES = ("youtube_interests", "personality_sketch")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS active_state (
@@ -184,6 +185,17 @@ def _now() -> str:
     return datetime.datetime.now().isoformat(timespec="seconds")
 
 
+def _add_private_column(conn, table: str) -> bool:
+    if "private" in [r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]:
+        return False
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN private INTEGER NOT NULL DEFAULT 0")
+    except sqlite3.OperationalError as exc:
+        if "duplicate column" not in str(exc).lower():
+            raise
+    return True
+
+
 def init_db(force: bool = False) -> None:
     global _INITIALIZED
     with _DB_LOCK:
@@ -197,6 +209,10 @@ def init_db(force: bool = False) -> None:
                 conn.execute("ALTER TABLE conversations DROP COLUMN embedding")
             except Exception:
                 pass
+
+        _add_private_column(conn, "conversations")
+        if _add_private_column(conn, "facts"):
+            conn.executemany("UPDATE facts SET private = 1 WHERE predicate = ?", [(p,) for p in _PRIVATE_PREDICATES])
 
         conv_count = conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
         fts_count = conn.execute("SELECT COUNT(*) FROM conversations_fts").fetchone()[0]
@@ -324,14 +340,16 @@ def upsert_fact(
     value: str,
     confidence: float = 0.6,
     similarity_threshold: float = 0.6,
+    private: bool = False,
 ) -> None:
     init_db()
     with _DB_LOCK:
         conn = _connect()
         subject, predicate, value = subject.strip(), predicate.strip(), value.strip()
         existing = conn.execute(
-            "SELECT id, value FROM facts WHERE subject = ? AND predicate = ?", (subject, predicate)
+            "SELECT id, value, private FROM facts WHERE subject = ? AND predicate = ?", (subject, predicate)
         ).fetchall()
+        flag = int(private or predicate in _PRIVATE_PREDICATES or any(row["private"] for row in existing))
         match_id = None
         for row in existing:
             if (
@@ -343,13 +361,13 @@ def upsert_fact(
                 break
         if match_id is not None:
             conn.execute(
-                "UPDATE facts SET confidence = MIN(0.99, confidence + 0.15), evidence_count = evidence_count + 1, last_reinforced = ? WHERE id = ?",
-                (_now(), match_id),
+                "UPDATE facts SET confidence = MIN(0.99, confidence + 0.15), evidence_count = evidence_count + 1, last_reinforced = ?, private = MAX(private, ?) WHERE id = ?",
+                (_now(), flag, match_id),
             )
         else:
             conn.execute(
-                "INSERT INTO facts (subject, predicate, value, confidence, evidence_count, last_reinforced) VALUES (?, ?, ?, ?, 1, ?)",
-                (subject, predicate, value, confidence, _now()),
+                "INSERT INTO facts (subject, predicate, value, confidence, evidence_count, last_reinforced, private) VALUES (?, ?, ?, ?, 1, ?, ?)",
+                (subject, predicate, value, confidence, _now(), flag),
             )
         conn.commit()
 
@@ -373,21 +391,83 @@ def decay_facts(halflife_days: float = 30.0, floor: float = 0.05) -> None:
         conn.commit()
 
 
-def top_facts(subject: str | None = "Fas", limit: int = 8) -> list[dict]:
+def top_facts(subject: str | None = "Fas", limit: int = 8, include_private: bool = False) -> list[dict]:
     init_db()
     with _DB_LOCK:
         conn = _connect()
         if subject:
             rows = conn.execute(
-                "SELECT subject, predicate, value, confidence FROM facts WHERE subject = ? ORDER BY confidence DESC LIMIT ?",
-                (subject, limit),
+                "SELECT subject, predicate, value, confidence FROM facts WHERE subject = ? AND private <= ? ORDER BY confidence DESC LIMIT ?",
+                (subject, int(include_private), limit),
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT subject, predicate, value, confidence FROM facts ORDER BY confidence DESC LIMIT ?",
-                (limit,),
+                "SELECT subject, predicate, value, confidence FROM facts WHERE private <= ? ORDER BY confidence DESC LIMIT ?",
+                (int(include_private), limit),
             ).fetchall()
         return [dict(r) for r in rows]
+
+
+def list_facts(subject: str = "Fas") -> list[dict]:
+    init_db()
+    with _DB_LOCK:
+        rows = _connect().execute(
+            "SELECT id, predicate, value, confidence, private FROM facts WHERE subject = ? ORDER BY confidence DESC", (subject,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def set_fact_private(ids: list[int], private: bool = True) -> int:
+    init_db()
+    with _DB_LOCK:
+        conn = _connect()
+        n = sum(conn.execute("UPDATE facts SET private = ? WHERE id = ?", (int(private), i)).rowcount for i in ids)
+        conn.commit()
+        return n
+
+
+def delete_facts(ids: list[int]) -> int:
+    init_db()
+    with _DB_LOCK:
+        conn = _connect()
+        n = sum(conn.execute("DELETE FROM facts WHERE id = ?", (i,)).rowcount for i in ids)
+        conn.commit()
+        return n
+
+
+def has_words(text: str, words: list[str]) -> bool:
+    found = set(re.findall(r"[^\W_]+", (text or "").lower()))
+    return bool(words) and all(w.lower() in found for w in words)
+
+
+def delete_turns_matching(words: list[str]) -> int:
+    init_db()
+    if not words:
+        return 0
+    with _DB_LOCK:
+        conn = _connect()
+        ids = {r["id"] for r in conn.execute("SELECT id, text FROM conversations").fetchall() if has_words(r["text"], words)}
+        fts = [
+            r["rowid"]
+            for r in conn.execute("SELECT rowid, turn_id, content FROM conversations_fts").fetchall()
+            if int(r["turn_id"]) in ids or has_words(r["content"], words)
+        ]
+        events = [r["id"] for r in conn.execute("SELECT id, payload FROM events").fetchall() if has_words(r["payload"], words)]
+        conn.executemany("DELETE FROM conversations WHERE id = ?", [(i,) for i in ids])
+        conn.executemany("DELETE FROM conversations_fts WHERE rowid = ?", [(i,) for i in fts])
+        conn.executemany("DELETE FROM events WHERE id = ?", [(i,) for i in events])
+        for row in conn.execute("SELECT * FROM active_state").fetchall():
+            keep = {k: "" if has_words(row[k], words) else row[k] for k in ("current_project", "last_topic")}
+            lists = {
+                k: json.dumps([x for x in json.loads(row[k] or "[]") if not has_words(str(x), words)])
+                for k in ("open_threads", "pending_followups")
+            }
+            conn.execute(
+                "UPDATE active_state SET current_project = ?, last_topic = ?, open_threads = ?, pending_followups = ? WHERE session_id = ?",
+                (keep["current_project"], keep["last_topic"], lists["open_threads"], lists["pending_followups"], row["session_id"]),
+            )
+        conn.commit()
+        return len(ids)
 
 
 def upsert_skill(name: str, category: str, description: str, pattern: str) -> None:
@@ -445,15 +525,15 @@ def query_skills(query: str, limit: int = 2) -> list[dict]:
             return []
 
 
-def record_turn(session_id: str, role: str, text: str) -> None:
+def record_turn(session_id: str, role: str, text: str, private: bool = False) -> None:
     init_db()
     with _DB_LOCK:
         for attempt in range(5):
             try:
                 conn = _connect()
                 cur = conn.execute(
-                    "INSERT INTO conversations (session_id, role, text, created_at) VALUES (?, ?, ?, ?)",
-                    (session_id, role, text, _now()),
+                    "INSERT INTO conversations (session_id, role, text, created_at, private) VALUES (?, ?, ?, ?, ?)",
+                    (session_id, role, text, _now(), int(private)),
                 )
                 turn_id = cur.lastrowid
                 conn.execute(
@@ -469,17 +549,17 @@ def record_turn(session_id: str, role: str, text: str) -> None:
                 raise
 
 
-def append_turn(session_id: str, role: str, text: str, embedding: object = None) -> None:
-    record_turn(session_id, role, text)
+def append_turn(session_id: str, role: str, text: str, embedding: object = None, private: bool = False) -> None:
+    record_turn(session_id, role, text, private=private)
 
 
-def recent_turns(session_id: str, n: int = 6) -> list[dict]:
+def recent_turns(session_id: str, n: int = 6, include_private: bool = False) -> list[dict]:
     init_db()
     with _DB_LOCK:
         conn = _connect()
         rows = conn.execute(
-            "SELECT role, text, created_at FROM conversations WHERE session_id = ? ORDER BY id DESC LIMIT ?",
-            (session_id, n),
+            "SELECT role, text, created_at FROM conversations WHERE session_id = ? AND private <= ? ORDER BY id DESC LIMIT ?",
+            (session_id, int(include_private), n),
         ).fetchall()
         return [dict(r) for r in reversed(rows)]
 
@@ -495,26 +575,29 @@ def compact(session_id: str, keep_last: int = 20) -> None:
             return
         stale_ids = [r["id"] for r in rows[keep_last:]]
         old_rows = conn.execute(
-            f"SELECT role, text FROM conversations WHERE id IN ({','.join('?' * len(stale_ids))}) ORDER BY id",
+            f"SELECT role, text, private FROM conversations WHERE id IN ({','.join('?' * len(stale_ids))}) ORDER BY id",
             stale_ids,
         ).fetchall()
         if not old_rows:
             return
-        from tools.llm import generate_text
-
-        transcript = "\n".join(f"{r['role']}: {r['text']}" for r in old_rows)
-        summary = generate_text(
-            f"Summarize this older conversation chunk into 2-3 short factual bullet points worth remembering long-term:\n{transcript}",
-            temperature=0.0,
-        )
+        transcript = "\n".join(f"{r['role']}: {r['text']}" for r in old_rows if not r["private"])
+        summary = ""
+        if transcript:
+            from tools.llm import generate_text
+            summary = generate_text(
+                f"Summarize this older conversation chunk into 2-3 short factual bullet points worth remembering long-term:\n{transcript}",
+                temperature=0.0,
+            )
+            if not summary or "LLM error" in summary:
+                return
         conn.execute(
             f"DELETE FROM conversations WHERE id IN ({','.join('?' * len(stale_ids))})", stale_ids
         )
         conn.execute(
-            f"DELETE FROM conversations_fts WHERE turn_id IN ({','.join('?' * len(stale_ids))})",
+            f"DELETE FROM conversations_fts WHERE CAST(turn_id AS TEXT) IN ({','.join('?' * len(stale_ids))})",
             [str(i) for i in stale_ids],
         )
-        if summary and "LLM error" not in summary:
+        if summary:
             cur = conn.execute(
                 "INSERT INTO conversations (session_id, role, text, created_at) VALUES (?, 'summary', ?, ?)",
                 (session_id, summary, _now()),

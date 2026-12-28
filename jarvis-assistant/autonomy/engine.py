@@ -95,12 +95,12 @@ class AutonomyEngine:
             "AUTONOMOUS HEARTBEAT (Full Proactive Companion Mode).\n"
             f"Live sensors:\n{snapshot}\n"
             "If nothing needs attention, reply ONLY '[NOOP]'. "
-            "If silent upkeep helps (git sync or bounded dispatch_coding_agent check), emit TOOL_CALL and prefix spoken line with '[SILENT]'. "
+            "If a note is worth logging but not saying aloud, prefix it with '[SILENT]'. "
             "Otherwise, speak a brief helpful check-in or observation directly to Fas."
         )
         try:
             from brain import think
-            res = think(prompt, local_only=True, use_tools=True)
+            res = think(prompt, local_only=True)
         except Exception:
             res = None
         if self.hud:

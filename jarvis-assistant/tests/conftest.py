@@ -6,7 +6,47 @@ import tempfile
 import psutil
 import pytest
 
+os.environ["MEMORY_DB_PATH"] = os.path.join(tempfile.mkdtemp(prefix="mike_tests_"), "memory.db")
+
+for _key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "FISH_AUDIO_KEY"):
+    os.environ[_key] = ""
+os.environ["GOOGLE_TOKEN_FILE"] = os.path.join(tempfile.gettempdir(), "mike_tests_no_token.json")
+
 import memory.store as store
+import net
+
+
+@pytest.fixture(autouse=True)
+def _assume_online(monkeypatch):
+    monkeypatch.setattr(net, "online", lambda: True)
+
+
+class _SilentStream:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def write(self, data):
+        pass
+
+    def stop(self):
+        pass
+
+    def abort(self):
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _never_play_sound(monkeypatch):
+    import sounddevice as sd
+    monkeypatch.setattr(sd, "OutputStream", _SilentStream)
+    monkeypatch.setattr(sd, "RawOutputStream", _SilentStream)
+    monkeypatch.setattr("audio.local_voice.available", lambda: False)
 
 
 @pytest.fixture

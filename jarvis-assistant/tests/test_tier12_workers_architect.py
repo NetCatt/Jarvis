@@ -164,7 +164,7 @@ def test_direct_dispatch_always_asks_first(temp_db, monkeypatch):
     monkeypatch.setattr(brain, "_build_turn_context", lambda s, u: "")
     monkeypatch.setattr(brain, "_extract_state_update", lambda *a: None)
     monkeypatch.setitem(brain.TOOL_MAP, "dispatch_coding_agent", lambda task, **k: ran.append(task) or "ok")
-    target = {"name": "local", "url": "u", "headers": {}, "model": "m", "read_timeout": 1.0, "extra": {}, "tools": "none", "max_tokens": 10}
+    target = {"name": "local", "url": "u", "headers": {}, "model": "m", "read_timeout": 1.0, "extra": {}, "tools": "core", "max_tokens": 10}
     monkeypatch.setattr(brain, "_stream_targets", lambda deep: [target])
     calls = [{"id": "a", "name": "dispatch_coding_agent", "arguments": json.dumps({"task": "fix readme"})}]
     monkeypatch.setattr(streaming, "chat_stream", lambda *a, **k: iter([("tool_calls", calls)]))

@@ -171,11 +171,13 @@ def test_converse_stream_falls_through_to_next_target(stream_brain, monkeypatch)
     brain._COOLDOWN.clear()
 
 
-def test_converse_stream_uses_legacy_when_all_fail(stream_brain, monkeypatch):
+def test_converse_stream_says_so_and_records_nothing_when_all_fail(stream_brain, monkeypatch):
     brain = stream_brain
-    monkeypatch.setattr(brain, "_stream_targets", lambda deep: [])
-    monkeypatch.setattr(brain, "converse", lambda s, t: "legacy reply")
-    assert list(brain.converse_stream("s4", "anything")) == ["legacy reply"]
+    monkeypatch.setattr(brain, "_stream_targets", lambda gear: [])
+    monkeypatch.setattr(brain, "converse", lambda s, t: pytest.fail("legacy path must not run"))
+    assert list(brain.converse_stream("s4", "anything")) == [brain._DOWN_LINE]
+    from memory.store import recent_turns
+    assert recent_turns("s4") == []
 
 
 def test_wants_deep_triggers():
@@ -195,6 +197,7 @@ def test_speech_stream_first_alone_then_batched(monkeypatch):
         spoken.append(text)
         gate.wait(1.0)
 
+    monkeypatch.setattr(tts, "_cloud_voice", lambda: True)
     monkeypatch.setattr(tts, "speak", fake_speak)
     s = tts.SpeechStream()
     s.put("One.")

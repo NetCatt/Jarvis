@@ -12,6 +12,8 @@ import urllib.request
 import uuid
 import wave
 
+from net import online
+
 _SILENCE_HALLUCINATIONS = {
     "thank you", "thank you so much", "thank you very much", "thanks", "thanks a lot",
     "thanks for watching", "thank you for watching", "thank you for listening",
@@ -357,7 +359,7 @@ class StreamingTranscriber:
         if pcm_bytes and len(pcm_bytes) > 3200:
             wav_bytes = _pcm_to_wav_bytes(pcm_bytes, self.sample_rate)
             groq_key = os.getenv("GROQ_API_KEY", "").strip()
-            if groq_key:
+            if groq_key and online():
                 if transcribe_wav_groq is not _ORIG_TRANSCRIBE_WAV_GROQ:
                     res = transcribe_wav_groq(wav_bytes, groq_key)
                     if res is not None:
@@ -371,7 +373,7 @@ class StreamingTranscriber:
                     if status == "SILENCE":
                         return ""
             gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-            if gemini_key and os.getenv("STT_GEMINI_FALLBACK", "0") == "1":
+            if gemini_key and online() and os.getenv("STT_GEMINI_FALLBACK", "0") == "1":
                 res = transcribe_wav_gemini(wav_bytes, gemini_key)
                 if res is not None:
                     return res

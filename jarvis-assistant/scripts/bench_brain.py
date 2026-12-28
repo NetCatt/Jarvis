@@ -147,7 +147,7 @@ def main() -> None:
     ap.add_argument("--budget", type=int, default=None)
     args = ap.parse_args()
     engines = args.engine or [os.path.join(ROOT, "tools", "bin", "llama-server.exe")]
-    models = args.model or [os.path.join(ROOT, "models", "Qwen_Qwen3-1.7B-Q4_K_M.gguf")]
+    models = args.model or [os.path.join(ROOT, "models", "Qwen3.5-2B-Q4_0.gguf")]
     with open(QUESTIONS_PATH, encoding="utf-8") as f:
         questions = json.load(f)[: args.questions]
     import brain
@@ -202,7 +202,7 @@ def main() -> None:
                         proc.wait(timeout=10)
                     results.append(row)
                     print(json.dumps({k: v for k, v in row.items() if k != "runs"}))
-    baseline = os.path.basename(os.path.join(ROOT, "models", "Qwen_Qwen3-1.7B-Q4_K_M.gguf"))
+    baseline = os.path.basename(os.path.join(ROOT, "models", "Qwen3.5-2B-Q4_0.gguf"))
     winner = pick(results, baseline)
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:

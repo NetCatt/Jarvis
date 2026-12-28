@@ -1,3 +1,4 @@
+import contextlib
 import datetime
 import inspect
 import json
@@ -10,12 +11,11 @@ import urllib.error
 import urllib.request
 from dotenv import load_dotenv
 
-from lead.prompts import build_lead_prompt, build_static_prompt, build_turn_context, detect_emotion_cue
+from lead.prompts import LOCAL_TOOL_PROMPT, build_lead_prompt, build_static_prompt, build_turn_context, detect_emotion_cue
 from memory.embeddings import embed
 from memory.retrieval import recall
 from memory.store import (
     append_turn,
-    compact,
     decay_facts,
     get_active_personality_directives,
     get_active_state,
@@ -38,7 +38,7 @@ _CHAINABLE_TOOLS = {
     "dispatch_coding_agent", "list_agenda", "list_task_lists", "sync_coding_progress",
     "os_context", "run_terminal", "see_camera", "see_screen", "recognize_faces",
     "web_search", "read_url", "github_search", "arxiv_search", "youtube_transcript",
-    "knowledge_search", "recommend", "my_taste", "youtube_interests",
+    "knowledge_search", "recommend", "my_taste",
 }
 
 
@@ -114,7 +114,6 @@ def _build_tool_declarations(tool_functions: list) -> list[dict]:
         "refresh_knowledge": "Re-download and re-index the knowledge pack docs in the background.",
         "recommend": "Recommend things (fashion, furniture, lamps, web design, anything) matched to Fas's Pinterest taste.",
         "my_taste": "Describe Fas's taste profile learned from his Pinterest boards.",
-        "youtube_interests": "Describe what Fas watches on YouTube (interests, creators, when he watches) from his imported history.",
         "pinterest_refresh": "Re-read Fas's Pinterest boards in the background to update his taste profile.",
         "plan_and_dispatch": "Plan a software build (web app, store, CV system): research, write a spec into the repo, read Fas a summary and wait for his 'go' before Claude Code builds it.",
     }
@@ -317,7 +316,7 @@ def _build_system_prompt(session_id: str, user_text: str) -> str:
     return build_lead_prompt(state, directives, facts, snippets, tasks_context, current_emotion=emotion)
 
 
-def _extract_state_update(session_id: str, user_text: str, reply: str) -> None:
+def _extract_state_update(session_id: str, user_text: str, reply: str, local: bool = False) -> None:
     prompt = (
         "From this exchange, extract durable state. Respond ONLY as JSON with keys: "
         '"current_project" (string or null, only if clearly stated/changed), '
@@ -329,7 +328,9 @@ def _extract_state_update(session_id: str, user_text: str, reply: str) -> None:
     contents = [{"role": "user", "parts": [{"text": prompt}]}]
     text = ""
     try:
-        if _call_gemini_rest == _ORIG_CALL_GEMINI_REST and os.getenv("GROQ_API_KEY", "").strip():
+        if local:
+            text = think(prompt, local_only=True) or "{}"
+        elif _call_gemini_rest == _ORIG_CALL_GEMINI_REST and os.getenv("GROQ_API_KEY", "").strip():
             raw_g = _call_groq_chat([{"role": "user", "content": prompt}], max_tokens=160)
             text = (raw_g or {}).get("choices", [{}])[0].get("message", {}).get("content", "") or ""
         if not text:
@@ -353,8 +354,31 @@ def _extract_state_update(session_id: str, user_text: str, reply: str) -> None:
         upsert_fact(fact["subject"], fact["predicate"], fact["value"])
 
 
+_ADD_TASK = re.compile(
+    r"^(?:hey |ok |okay )?(?:mike,? )?(?:please |can you |could you )*(?:add|create|make)(?: me)?(?: an?| the)?(?: new)? (?:task|todo|to-do)(?: to| for| called|:)?\s+(.+)$"
+    r"|^(?:hey |ok |okay )?(?:mike,? )?(?:please |can you |could you )*remind me to\s+(.+)$", re.IGNORECASE)
+
+
+def _quick_task(text: str) -> tuple[str, str] | None:
+    found = _ADD_TASK.match(text.strip())
+    if not found:
+        return None
+    title, due = (found.group(1) or found.group(2)).strip(" ?.!"), ""
+    day = re.search(r"\s+(?:for |by |on )?(today|tonight|tomorrow)$", title, re.IGNORECASE)
+    if day:
+        due = (datetime.date.today() + datetime.timedelta(days=day.group(1).lower() == "tomorrow")).isoformat()
+        title = title[:day.start()]
+    elif re.search(r"\b(?:today|tomorrow|tonight|next|monday|tuesday|wednesday|thursday|friday|saturday|sunday|list|at \d|in \d|on the \d|\d(?:am|pm|st|nd|rd|th))\b", title, re.IGNORECASE):
+        return None
+    return (title[:1].upper() + title[1:], due) if title else None
+
+
 def _try_fast_action(user_text: str) -> str | None:
     low = user_text.lower().strip()
+    task = _quick_task(user_text)
+    if task:
+        from tools.tasks import add_task
+        return add_task(task[0], due_date=task[1])
     timer_m = re.search(r"(?:set|start)\s+(?:a\s+)?(?:timer|alarm)\s+(?:for\s+)?(.+?)(?:\s+(?:called|named|for)\s+([a-zA-Z0-9 ]+))?$", low)
     if timer_m and re.search(r"\d+\s*(?:hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)", timer_m.group(1)):
         from tools.daily import set_timer
@@ -502,6 +526,18 @@ def _sanitize_spoken_reply(raw_text: str) -> str:
     return text or "Done."
 
 
+def _answer_private(session_id: str, user_text: str) -> str | None:
+    from tools.about_me import handle_private_request
+    found = handle_private_request(user_text)
+    if not found:
+        return None
+    reply, record = found
+    if record:
+        append_turn(session_id, "user", user_text, None, private=True)
+        append_turn(session_id, "mike", reply, None, private=True)
+    return reply
+
+
 def converse(session_id: str, user_text: str) -> str:
     from tools.safety_gate import handle_pending_confirmation
     handled, pending_reply = handle_pending_confirmation(user_text)
@@ -509,6 +545,10 @@ def converse(session_id: str, user_text: str) -> str:
         append_turn(session_id, "user", user_text, None)
         append_turn(session_id, "mike", pending_reply, None)
         return pending_reply
+
+    private_reply = _answer_private(session_id, user_text)
+    if private_reply:
+        return private_reply
 
     fast_reply = _try_fast_action(user_text)
     if fast_reply:
@@ -656,6 +696,25 @@ _DEFAULT_LOCAL_TOOLS = (
     "play_music,open_app,add_task,list_agenda,set_timer,os_context,run_terminal,see_screen,see_camera,"
     "dispatch_coding_agent,plan_and_dispatch,web_search,read_url,knowledge_search,recommend"
 )
+_LEAD = r"^(?:(?:hey|ok|okay|so)[,\s]+)?(?:mike[,\s]+)?(?:please\s+)?(?:(?:can|could|would|will) you\s+)?(?:please\s+)?"
+_START_CUES = re.compile(
+    _LEAD + r"(?:(?:open|launch|start|close|play|pause|resume|mute|unmute|skip|run|execute|search|find|look (?:up|at)|google|"
+    r"add|delete|remove|mark|complete|remind|remember to|set|turn (?:on|off|up|down)|take a (?:screenshot|photo|picture)|"
+    r"summari[sz]e|dispatch|recommend|suggest|check|show me|plan me)\b|"
+    r"(?:plan|build|design|make|create) (?:me )?(?:an?|the|my)\b.*\b(?:app|site|website|store|shop|system|pipeline|tool|bot|task|list)\b)",
+    re.IGNORECASE,
+)
+_ANYWHERE_CUES = re.compile(
+    r"https?://|\byoutu\w*|\bset (?:an? )?.*\b(?:timer|alarm)\b|\b(?:latest|news|weather|forecast|camera|clipboard|github|arxiv|transcript|claude code)\b|"
+    r"\b(?:is|will) it (?:going to )?rain|\bprice of\b|\bhow much (?:is|are) (?:an?|the)\b|\bhow much (?:does|do) .*\bcost\b|"
+    r"\b(?:my|on|the) screen\b|\bwhat do you see\b|\bwho is (?:this|here|that)\b|\brecogni[sz]e me\b|\bpapers? on\b|"
+    r"\bmy (?:agenda|tasks|taste|pinterest)\b|\bam i working on\b|\b(?:search|look) (?:for|up|online)\b",
+    re.IGNORECASE,
+)
+_DURABLE_CUES = re.compile(
+    r"\b(?:remember that|i (?:really )?(?:like|love|hate|prefer)|my favou?rite|i'?m (?:an?|into)|i am an?|i work|i live|working on)\b", re.IGNORECASE
+)
+_DOWN_LINE = "I couldn't get an answer together just now, Fas. Give me a second and ask again."
 _COOLDOWN = {}
 _LOCAL_TOOLS_CACHE = {}
 _UNTRUSTED_TOOLS = {"web_search", "read_url", "github_search", "arxiv_search", "youtube_transcript", "knowledge_search", "recommend"}
@@ -670,6 +729,13 @@ def _wants_deep(user_text: str, typed: bool = False) -> bool:
     return typed and len(low.split()) > 25
 
 
+def _gear(user_text: str, typed: bool = False, deep: bool = None) -> str:
+    if deep or (deep is None and _wants_deep(user_text, typed)):
+        return "deep"
+    text = (user_text or "").strip()
+    return "tools" if _START_CUES.search(text) or _ANYWHERE_CUES.search(text) else "chat"
+
+
 def _local_core_tools() -> list[dict]:
     spec = os.getenv("LOCAL_CORE_TOOLS", _DEFAULT_LOCAL_TOOLS)
     if spec not in _LOCAL_TOOLS_CACHE:
@@ -678,7 +744,7 @@ def _local_core_tools() -> list[dict]:
     return _LOCAL_TOOLS_CACHE[spec]
 
 
-def _local_target(deep: bool) -> dict | None:
+def _local_target(tools: str = "none") -> dict | None:
     if os.getenv("LOCAL_BRAIN_ENABLED", "1") != "1":
         return None
     try:
@@ -687,16 +753,16 @@ def _local_target(deep: bool) -> dict | None:
             return None
     except Exception:
         return None
-    budget = int(os.getenv("LOCAL_THINK_BUDGET_DEEP", "600") if deep else os.getenv("LOCAL_THINK_BUDGET", "0"))
     return {
         "name": "local",
+        "base": f"http://127.0.0.1:{get_server_port()}",
         "url": f"http://127.0.0.1:{get_server_port()}/v1/chat/completions",
         "headers": {},
         "model": os.getenv("LOCAL_BRAIN_MODEL_NAME", "local"),
         "read_timeout": float(os.getenv("LOCAL_FIRST_CHUNK_SEC", "20")),
-        "extra": {"temperature": 0.3, "cache_prompt": True, "thinking_budget_tokens": budget},
-        "tools": "core",
-        "max_tokens": int(os.getenv("LOCAL_STREAM_MAX_TOKENS", "900")) + budget,
+        "extra": {"temperature": 0.3, "cache_prompt": True, "thinking_budget_tokens": 0, "chat_template_kwargs": {"enable_thinking": False}},
+        "tools": tools,
+        "max_tokens": int(os.getenv("LOCAL_STREAM_MAX_TOKENS", "240")),
     }
 
 
@@ -772,19 +838,26 @@ def _note_use(name: str, ok: bool) -> None:
         pass
 
 
-def _stream_targets(deep: bool) -> list[dict]:
-    now = time.time()
-    local = _local_target(deep)
-    clouds = [t for t in _cloud_targets() if _COOLDOWN.get(t["name"], 0) <= now and _under_cap(t["name"])]
-    order = clouds + [local] if deep else [local] + clouds
-    return [t for t in order if t]
+def _stream_targets(gear: str):
+    from net import online
+    if gear == "chat":
+        local = _local_target("none")
+        if local:
+            yield local
+    for t in _cloud_targets() if online() else []:
+        if _COOLDOWN.get(t["name"], 0) <= time.time() and _under_cap(t["name"]):
+            yield {**t, "tools": "none"} if gear == "chat" else t
+    if gear != "chat":
+        local = _local_target("core" if gear == "tools" else "none")
+        if local:
+            yield local
 
 
 def _clean_sentence(sentence: str) -> str:
     raw = (sentence or "").strip()
     if not raw:
         return ""
-    cleaned = _sanitize_spoken_reply(raw)
+    cleaned = _sanitize_spoken_reply(re.sub(r"\s*[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]", "", raw))
     if cleaned == "Done." and "done" not in raw.lower():
         return ""
     return cleaned
@@ -793,6 +866,7 @@ def _clean_sentence(sentence: str) -> str:
 def _agent_stream(target: dict, system_prompt: str, history: list, user_text: str, max_steps: int, route_text: str = None, on_event=None):
     emit = on_event or (lambda kind, data: None)
     if target["name"] == "local":
+        system_prompt = LOCAL_TOOL_PROMPT
         history = history[-int(os.getenv("LOCAL_HISTORY_TURNS", "2")):] if history else []
     from streaming import SentenceSplitter, StreamCut, chat_stream
     msgs = [{"role": "system", "content": system_prompt}]
@@ -800,7 +874,8 @@ def _agent_stream(target: dict, system_prompt: str, history: list, user_text: st
         msgs.append({"role": ("user" if h["role"] == "user" else "assistant"), "content": h["text"]})
     msgs.append({"role": "user", "content": user_text})
     if target["tools"] == "core":
-        tools = _local_core_tools()
+        from router import safe_select_tools
+        tools = safe_select_tools(route_text or user_text, _local_core_tools(), k=int(os.getenv("LOCAL_TOOL_COUNT", "4")))
     elif target["tools"] == "none":
         tools = []
     else:
@@ -808,6 +883,7 @@ def _agent_stream(target: dict, system_prompt: str, history: list, user_text: st
         tools = safe_select_tools(route_text or user_text, _build_openai_tools(TOOL_FUNCTIONS), k=int(os.getenv("CLOUD_TOOL_COUNT", "8")), always=("web_search", "read_url"))
     from tools.safety_gate import evaluate_tool_safety, request_confirmation
     deadline = float(os.getenv("LOCAL_ANSWER_DEADLINE_SEC", "25"))
+    clip = int(os.getenv("LOCAL_TOOL_RESULT_CHARS", "1200") if target["name"] == "local" else os.getenv("CLOUD_TOOL_RESULT_CHARS", "6000"))
     results = []
     tainted = False
     for _ in range(max_steps):
@@ -880,20 +956,49 @@ def _agent_stream(target: dict, system_prompt: str, history: list, user_text: st
             for cid, c, _ in results
         ]})
         for cid, _, res in results:
-            msgs.append({"role": "tool", "tool_call_id": cid, "content": res})
+            msgs.append({"role": "tool", "tool_call_id": cid, "content": res[:clip]})
     for _, _, res in results:
         if res and res.strip():
             yield res.strip()
 
 
-def _record_turn(session_id: str, user_text: str, reply: str, rich: bool) -> None:
+def _local_chat_stream(target: dict, session_id: str, user_text: str):
+    from local_chat import CHAT
+    from streaming import SentenceSplitter
+    splitter = SentenceSplitter()
+    said = 0
+    most = int(os.getenv("LOCAL_MAX_SENTENCES", "4"))
+    with contextlib.closing(CHAT.stream(target, session_id, user_text)) as words:
+        for text in words:
+            for s in splitter.feed(text):
+                s = _clean_sentence(s)
+                if s:
+                    said += 1
+                    yield s
+                    if said >= most:
+                        return
+    for s in splitter.flush():
+        s = _clean_sentence(s)
+        if s and (not said or s[-1] in ".!?\"'"):
+            yield s
+
+
+def _record_turn(session_id: str, user_text: str, reply: str, rich: bool, local: bool = False) -> None:
     if rich:
         append_turn(session_id, "user", user_text, embed(user_text))
         append_turn(session_id, "mike", reply, embed(reply))
-        threading.Thread(target=_extract_state_update, args=(session_id, user_text, reply), daemon=True).start()
+        if not local or _DURABLE_CUES.search(user_text):
+            threading.Thread(target=_extract_state_update, args=(session_id, user_text, reply, local), daemon=True).start()
     else:
         append_turn(session_id, "user", user_text, None)
         append_turn(session_id, "mike", reply, None)
+    from local_chat import CHAT, preread_async
+    if not local:
+        CHAT.note(session_id, user_text, reply)
+    if CHAT.session == session_id and CHAT.trim():
+        from local_brain import get_server_port, is_server_running
+        if is_server_running():
+            preread_async(f"http://127.0.0.1:{get_server_port()}")
     _maybe_run_memory_upkeep(session_id)
 
 
@@ -912,13 +1017,16 @@ def _busy(delta: int) -> None:
 
 def think(prompt: str, deep: bool = False, use_tools: bool = False, local_only: bool = False, max_steps: int = 2) -> str | None:
     from streaming import StreamCut
-    targets = [t for t in [_local_target(deep)] if t] if local_only else _stream_targets(deep)
+    if local_only:
+        local = _local_target("core" if use_tools else "none")
+        targets = [local] if local else []
+    else:
+        targets = _stream_targets("deep" if deep else "tools" if use_tools else "chat")
     _busy(1)
     try:
         for target in targets:
             t = dict(target)
-            if not use_tools:
-                t["tools"] = "none" if t["tools"] != "core" else "core"
+            t["tools"] = "none" if not use_tools else "core" if t["name"] == "local" else "subset"
             try:
                 parts = list(_agent_stream(t, build_static_prompt(), [], prompt, max_steps))
             except StreamCut:
@@ -947,6 +1055,10 @@ def _converse_stream_inner(session_id: str, user_text: str, typed: bool = False,
         append_turn(session_id, "mike", pending_reply, None)
         yield pending_reply
         return
+    private_reply = _answer_private(session_id, user_text)
+    if private_reply:
+        yield private_reply
+        return
     try:
         from tools.architect import handle_build_approval
         build_reply = handle_build_approval(user_text)
@@ -971,17 +1083,22 @@ def _converse_stream_inner(session_id: str, user_text: str, typed: bool = False,
         _record_turn(session_id, user_text, fast_reply, rich=False)
         yield fast_reply
         return
-    deep = _wants_deep(user_text, typed) if deep is None else bool(deep)
+    gear = _gear(user_text, typed, deep)
+    if on_event:
+        on_event("gear", gear)
     system_prompt = build_static_prompt()
     prompt_text = _with_context(_build_turn_context(session_id, user_text), user_text)
     history = recent_turns(session_id, n=int(os.getenv("SHORT_TERM_TURN_WINDOW", "6")))
-    max_steps = int(os.getenv("MAX_AGENTIC_STEPS_DEEP", "6") if deep else os.getenv("MAX_AGENTIC_STEPS", "4"))
+    max_steps = int(os.getenv("MAX_AGENTIC_STEPS_DEEP", "6") if gear == "deep" else os.getenv("MAX_AGENTIC_STEPS", "4"))
     parts = []
-    for target in _stream_targets(deep):
+    for target in _stream_targets(gear):
         if on_event:
             on_event("provider", target["name"])
         try:
-            for sentence in _agent_stream(target, system_prompt, history, prompt_text, max_steps, route_text=user_text, on_event=on_event):
+            in_chat = target["name"] == "local" and target["tools"] == "none"
+            sentences = _local_chat_stream(target, session_id, user_text) if in_chat else _agent_stream(
+                target, system_prompt, history, prompt_text, max_steps, route_text=user_text, on_event=on_event)
+            for sentence in sentences:
                 parts.append(sentence)
                 yield sentence
             if parts:
@@ -1000,9 +1117,9 @@ def _converse_stream_inner(session_id: str, user_text: str, typed: bool = False,
                 yield note
                 break
     if not parts:
-        yield converse(session_id, user_text)
+        yield _DOWN_LINE
         return
-    _record_turn(session_id, user_text, " ".join(parts), rich=True)
+    _record_turn(session_id, user_text, " ".join(parts), rich=True, local=target["name"] == "local")
 
 
 def warm_brain() -> None:
@@ -1020,10 +1137,20 @@ def warm_brain() -> None:
                 warm(["https://api.groq.com/openai/v1/models"])
         except Exception:
             pass
+        try:
+            from net import online
+            if not online():
+                from audio import local_voice
+                local_voice.preload()
+        except Exception:
+            pass
         if os.getenv("LOCAL_BRAIN_ENABLED", "1") == "1":
             try:
-                from local_brain import prefill_static
-                prefill_static(build_static_prompt(), _local_core_tools())
+                from local_chat import CHAT
+                target = _local_target("none")
+                if target:
+                    CHAT.open(os.getenv("VOICE_SESSION_ID", "voice"))
+                    CHAT.preread(target["base"])
             except Exception:
                 pass
     threading.Thread(target=_go, daemon=True).start()
@@ -1039,7 +1166,6 @@ def route_command(user_text: str) -> str:
 
 def _maybe_run_memory_upkeep(session_id: str) -> None:
     global _LAST_DECAY_DATE
-    compact(session_id, keep_last=int(os.getenv("SHORT_TERM_TURN_WINDOW", "6")) * 3)
     today = datetime.date.today()
     if _LAST_DECAY_DATE != today:
         decay_facts()

@@ -2,7 +2,7 @@ from autonomy.engine import set_autonomy_mode
 from tools.architect import plan_and_dispatch
 from tools.knowledge import knowledge_search, refresh_knowledge
 from tools.pinterest import my_taste, pinterest_refresh, recommend
-from tools.youtube_profile import youtube_interests
+from tools.about_me import forget
 from tools.apps import open_app, open_folder, search_files
 from tools.daily import cancel_timer, list_timers, quick_answer, set_timer
 from tools.dev_sync import sync_coding_progress
@@ -70,6 +70,6 @@ TOOL_FUNCTIONS = [
     recommend,
     my_taste,
     pinterest_refresh,
-    youtube_interests,
 ]
 TOOL_MAP = {fn.__name__: fn for fn in TOOL_FUNCTIONS}
+PRIVATE_TOOL_MAP = {fn.__name__: fn for fn in (forget,)}

@@ -169,11 +169,15 @@ def _save(key: str, value: str) -> None:
 
 def sync_taste(full: bool = False, getter=None, thinker=None) -> str:
     from memory.store import get_control
+    sketch_thinker = thinker
     if thinker is None:
         from brain import think
 
         def thinker(prompt):
             return think(prompt, deep=True)
+
+        def sketch_thinker(prompt):
+            return think(prompt, local_only=True)
     try:
         boards = list_boards(getter)
     except PinterestError as exc:
@@ -210,9 +214,9 @@ def sync_taste(full: bool = False, getter=None, thinker=None) -> str:
                 pins = []
             titles = "; ".join(t["title"] or t["alt_text"] for t in map(pin_text, pins) if t["title"] or t["alt_text"])
             overview.append(f"- {b.get('name', '')} ({b.get('pin_count', len(pins))} pins): {titles[:400]}")
-        sketch = thinker(
+        sketch = sketch_thinker(
             "These are all of Fas's Pinterest boards with a sample of pin titles. In under 150 words, describe what they say "
-            "about his interests, lifestyle and aesthetic, as a friend would. Only what the boards support.\n\n" + "\n".join(overview)
+            "about his interests, lifestyle and aesthetic, as a friend would. Only what the boards support.\n\n" + "\n".join(overview)[:6000]
         )
         if sketch:
             _save("personality_sketch", sketch.strip())
@@ -220,9 +224,17 @@ def sync_taste(full: bool = False, getter=None, thinker=None) -> str:
     return f"Pinterest read: {len(boards)} boards, focus on {names}. Taste profile updated."
 
 
+_TASTE_PRIVATE = "Your taste profile is marked private, Fas, so I'm not sending it anywhere."
+
+
+def _taste_private() -> bool:
+    from memory.store import list_facts
+    return any(f["private"] for f in list_facts() if f["predicate"] in ("taste_profile", "taste_summary"))
+
+
 def taste_summary() -> str:
     from memory.store import get_control
-    return get_control("taste_summary", "")
+    return "" if _taste_private() else get_control("taste_summary", "")
 
 
 def wants_taste(user_text: str) -> bool:
@@ -235,14 +247,13 @@ def my_taste() -> str:
     profile = get_control("taste_profile", "")
     if not profile:
         return "I haven't read your Pinterest yet. Link it with scripts/pinterest_auth.py, then say 'check my Pinterest'."
-    sketch = get_control("personality_sketch", "")
-    return profile + (f"\n\nAbout you: {sketch}" if sketch else "")
+    return _TASTE_PRIVATE if _taste_private() else profile
 
 
 def recommend(category: str, budget: str = "") -> str:
     from memory.store import get_control
     profile = get_control("taste_profile", "")
-    if not profile:
+    if not profile or _taste_private():
         return my_taste()
     from brain import think
     prompt = (

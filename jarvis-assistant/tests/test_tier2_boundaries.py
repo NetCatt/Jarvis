@@ -119,13 +119,14 @@ def test_active_state_capacity_and_clamping(temp_db):
     assert state["open_threads"] == threads[-8:]
 
 
-def test_memory_high_turn_churn_and_compaction(temp_db):
+def test_memory_high_turn_churn_and_compaction(temp_db, monkeypatch):
     for i in range(60):
         store.record_turn("s_churn", "user" if i % 2 == 0 else "mike", f"Turn message payload index {i}")
 
     recalled = retrieval.recall("payload index 55", session_id="s_churn")
     assert len(recalled) > 0
 
+    monkeypatch.setattr("tools.llm.generate_text", lambda *a, **k: "summary")
     store.compact("s_churn", keep_last=15)
     recent = store.recent_turns("s_churn", n=100)
     assert len(recent) <= 16
