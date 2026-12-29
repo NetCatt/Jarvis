@@ -44,6 +44,8 @@ class LocalChat:
         from lead.prompts import LOCAL_CHAT_PROMPT
         from memory.store import top_facts
         lines = [LOCAL_CHAT_PROMPT, f"Today is {datetime.date.today():%A %d %B %Y}."]
+        from growth import identity
+        lines += [_safe(line)[:420] for line in identity()]
         facts = [f"{f['predicate']}: {f['value']}" for f in top_facts("Fas", limit=6)]
         if facts:
             lines.append("What you know about Fas: " + _safe("; ".join(facts))[:500] + ".")
@@ -77,6 +79,7 @@ class LocalChat:
         with self.lock:
             if self.tokens() <= int(os.getenv("LOCAL_CHAT_MAX_TOKENS", "2600")):
                 return False
+            self.system = [self._system_text()]
             floor = int(os.getenv("LOCAL_CHAT_KEEP_TOKENS", "900"))
             while len(self.turns) > 1 and self.tokens() > floor:
                 self.turns.pop(0)
@@ -100,7 +103,7 @@ class LocalChat:
         body = {
             "prompt": _joined(self.prompt() + [asked]),
             "n_predict": target["max_tokens"],
-            "temperature": 0.6,
+            "temperature": float(os.getenv("LOCAL_CHAT_TEMPERATURE", "0.4")),
             "top_p": 0.9,
             "min_p": 0.05,
             "cache_prompt": True,

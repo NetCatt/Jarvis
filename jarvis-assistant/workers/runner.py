@@ -166,7 +166,8 @@ def main(max_jobs: int = 0) -> None:
     except Exception:
         pass
     stop = threading.Event()
-    threading.Thread(target=_heartbeat_loop, args=(stop,), daemon=True).start()
+    beating = threading.Thread(target=_heartbeat_loop, args=(stop,), daemon=True)
+    beating.start()
     done = 0
     try:
         import psutil
@@ -190,6 +191,7 @@ def main(max_jobs: int = 0) -> None:
                 break
     finally:
         stop.set()
+        beating.join(timeout=5)
 
 
 if __name__ == "__main__":

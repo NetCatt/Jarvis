@@ -197,6 +197,13 @@ All measurements are from the i3-1115G4 laptop.
 - The integrated GPU through OpenVINO reached 0.82 to 0.92 at best and recompiled for every new sentence length.
 - The voice needs phonemes from `misaki`. Raw `espeak` phonemes changed the vowels and it stopped sounding like Mike.
 
+### Longer offline answers (2026-12-29)
+- The four-sentence cap is gone. The prompt asks for a paragraph of four to seven sentences on real questions, which gave 100 to 146 words.
+- Without the cap the model sometimes looped on one sentence. An answer now ends when a sentence repeats, or when three in a row open with the same two words.
+- Offline thinking was tried again at 100, 250 and 300 tokens. It added 11 to 55 s and the answers were no better, so it was removed.
+- Long answers invent a past, such as clients and launches. Prompt rules, a lower temperature and a sentence filter did not stop it. The diary therefore reads only what Fas said.
+- 4 threads against 2 pinned threads, on a busy laptop: 8 to 12 against 4.5 to 13 tokens per second, with no clear difference in speech pauses. The setting stays at 2.
+
 ### Still open
 - Offline, the first spoken words of an answer take 7 to 8 s, and a tool request takes about 18 s.
 - The 2B model gets some technical details wrong.

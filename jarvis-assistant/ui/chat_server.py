@@ -71,6 +71,10 @@ class ChatHandler(BaseHTTPRequestHandler):
         return self._deny(404, "not found")
 
     def do_POST(self):
+        try:
+            sent = self.rfile.read(max(0, min(int(self.headers.get("Content-Length", "0")), 200_000)))
+        except ValueError:
+            return self._deny(400, "bad length")
         if not self._allowed_host() or not self._allowed_origin():
             return self._deny()
         if not secrets.compare_digest(self.headers.get("X-Mike-Token", ""), self.token):
@@ -78,8 +82,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         if self.path.split("?", 1)[0] != "/api/chat":
             return self._deny(404, "not found")
         try:
-            length = min(int(self.headers.get("Content-Length", "0")), 200_000)
-            req = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            req = json.loads(sent.decode("utf-8") or "{}")
         except (ValueError, UnicodeDecodeError):
             return self._deny(400, "bad json")
         text = str(req.get("text", "")).strip()

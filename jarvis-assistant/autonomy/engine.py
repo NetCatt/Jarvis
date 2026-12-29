@@ -83,6 +83,8 @@ class AutonomyEngine:
         note = self._speak_inbox()
         if note:
             return note
+        if self._reflect():
+            return None
         now = time.time()
         snapshot, changed = self._collect_sensors()
         min_gap = 30.0 if changed else self.interval_sec
@@ -122,6 +124,17 @@ class AutonomyEngine:
             self.hud.log_line("Mike // 自律", clean)
         self.speak_fn(clean)
         return clean
+
+    def _reflect(self) -> bool:
+        try:
+            from brain import is_busy
+            from growth import reflect_if_due
+            day = reflect_if_due(lambda: is_busy() or self.is_speaking_fn() or self.is_listening_fn())
+        except Exception:
+            return False
+        if day:
+            self._last_note = f"Thought over {day}."
+        return bool(day)
 
     def _speak_inbox(self) -> str | None:
         try:

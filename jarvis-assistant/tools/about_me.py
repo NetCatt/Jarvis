@@ -73,13 +73,19 @@ def forget(topic: str) -> str:
     for key in profiles:
         set_control(key, "")
     turns = delete_turns_matching(words)
-    if not (facts or turns or profiles):
+    from memory.growth_store import forget_words
+    thoughts = forget_words(words)
+    if not (facts or turns or profiles or thoughts):
         return "I had nothing stored on that."
-    return f"I removed {facts} facts, {turns} messages and {len(profiles)} profile entries."
+    return f"I removed {facts} facts, {turns} messages and {len(profiles)} profile entries." + (f" I let go of {thoughts} of my own thoughts on it too." if thoughts else "")
 
 
 def handle_private_request(user_text: str) -> tuple[str, bool] | None:
     text = re.sub(r"\s+", " ", user_text or "").strip(" .!?")
+    from growth import handle_request
+    grown = handle_request(text)
+    if grown:
+        return LocalSpeech(grown), True
     if _KNOW.search(text):
         return LocalSpeech(what_you_know()), True
     if _WATCH.search(text):

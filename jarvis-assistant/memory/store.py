@@ -145,6 +145,12 @@ CREATE TABLE IF NOT EXISTS approvals (
     decided_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS diary (
+    day TEXT PRIMARY KEY,
+    entry TEXT NOT NULL,
+    before TEXT NOT NULL DEFAULT '[]'
+);
+
 CREATE TABLE IF NOT EXISTS control (
     key TEXT PRIMARY KEY,
     value TEXT

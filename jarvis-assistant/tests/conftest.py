@@ -49,6 +49,13 @@ def _never_play_sound(monkeypatch):
     monkeypatch.setattr("audio.local_voice.available", lambda: False)
 
 
+def _close_db():
+    with store._DB_LOCK:
+        if store._CONN is not None:
+            store._CONN.close()
+        store._CONN = None
+
+
 @pytest.fixture
 def temp_db():
     fd, path = tempfile.mkstemp(suffix=".db")
@@ -56,17 +63,11 @@ def temp_db():
     old_val = os.environ.get("MEMORY_DB_PATH")
     os.environ["MEMORY_DB_PATH"] = path
 
-    if store._CONN is not None:
-        store._CONN.close()
-    store._CONN = None
-
+    _close_db()
     store.init_db()
     yield path
 
-    if store._CONN is not None:
-        store._CONN.close()
-        store._CONN = None
-
+    _close_db()
     if old_val is not None:
         os.environ["MEMORY_DB_PATH"] = old_val
     else:

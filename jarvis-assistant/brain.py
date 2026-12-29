@@ -285,7 +285,8 @@ def _tasks_context_cached() -> str:
 def _build_turn_context(session_id: str, user_text: str) -> str:
     low = (user_text or "").lower()
     state = get_active_state(session_id)
-    directives = get_active_personality_directives()[:3]
+    from growth import stage
+    directives = [stage()[1], *get_active_personality_directives()[:3]]
     facts = top_facts("Fas", limit=int(os.getenv("TURN_FACTS", "4")))
     snippets = recall(user_text, session_id=session_id, k=int(os.getenv("TURN_RECALL_K", "2")), max_chars=int(os.getenv("TURN_RECALL_CHARS", "320")))
     tasks_context = _tasks_context_cached()[: int(os.getenv("TURN_TASKS_CHARS", "500"))] if any(w in low for w in _TASK_WORDS) else ""
