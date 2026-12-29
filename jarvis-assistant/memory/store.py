@@ -145,6 +145,18 @@ CREATE TABLE IF NOT EXISTS approvals (
     decided_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS films (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    meta TEXT NOT NULL,
+    source TEXT NOT NULL,
+    fetched REAL NOT NULL DEFAULT 0,
+    vote REAL NOT NULL DEFAULT 0,
+    suggested REAL NOT NULL DEFAULT 0,
+    signals TEXT NOT NULL DEFAULT '',
+    outcome INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS diary (
     day TEXT PRIMARY KEY,
     entry TEXT NOT NULL,

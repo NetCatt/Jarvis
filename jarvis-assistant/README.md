@@ -13,6 +13,7 @@ He runs on free tiers and local models. Ordinary conversation is answered on the
 - **Plans and builds software.** He writes a spec, reads you a summary and waits for your "go" before starting Claude Code.
 - **Sees.** Screen, webcam and face recognition.
 - **Knows your taste.** Text-only profiles from Pinterest boards and YouTube history.
+- **Picks what to watch.** Movies and series from your Stremio history. Ask "what should I watch tonight?", "something light under two hours" or "a movie like Inception", then "open the second one". Say "I loved Heat" to teach him.
 - **Remembers.** Ask "what do you know about me?", or say "keep that private" or "forget that".
 - **Grows.** After each day he writes a diary and forms opinions of his own. See "His personality" below.
 
@@ -46,6 +47,7 @@ speech, sentence by sentence: Fish Audio, or Kokoro offline
 | Offline voice | `audio/local_voice.py` |
 | Tools and safety gate | `tools/` |
 | Memory (SQLite with text search) | `memory/` |
+| Movie and series picks | `tools/stremio.py`, `tools/movies.py` |
 | Growing personality | `growth.py`, `memory/growth_store.py` |
 | Background jobs | `workers/` |
 | Chat page and on-screen display | `ui/` |
@@ -75,6 +77,7 @@ Say "how have you changed?", "read me your diary", "undo your last change", "sto
 
 - Private facts and private turns are left out of every model prompt.
 - Plain code answers questions about private data, and the offline voice reads the answer.
+- Watch history is read from the Stremio app on the laptop, without its login. Picks are made by plain code. Stremio's catalog sees which titles and people he looks up, and no AI model sees the history.
 - His diary stays on the laptop. Opinions that have taken hold are part of his character, so cloud models see them.
 - Other conversation can reach a cloud model as recent history.
 - Speech goes to Groq and replies go to Fish Audio when you are online and their keys are set. Leave the keys empty to keep audio on the laptop.

@@ -104,6 +104,12 @@ def run_knowledge_build(p: dict) -> str:
     return result
 
 
+@handler("movie_refresh")
+def run_movie_refresh(p: dict) -> str:
+    from tools.movies import refresh
+    return refresh()
+
+
 def _lower_priority() -> None:
     try:
         import psutil

@@ -375,6 +375,10 @@ def _quick_task(text: str) -> tuple[str, str] | None:
 
 
 def _try_fast_action(user_text: str) -> str | None:
+    from tools.movies import handle_request
+    watch = handle_request(user_text)
+    if watch:
+        return watch
     low = user_text.lower().strip()
     task = _quick_task(user_text)
     if task:
